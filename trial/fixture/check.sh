@@ -14,4 +14,5 @@ want() { # level, symbol pattern
 want L4 'avx_direct'; want L4 '^_Z8avx_late'; want L4 '^_GLOBAL__sub_I'   # used with no check, or a check that comes too late
 want L2 '^_Z9avx_table'                                                    # through a pointer table, undecided
 want L1 '^_Z11avx_checked'; want L1 '^_Z8avx_disp'; want L0 '^_Z4seed'     # checked, checked, inlined and unused
-[ $bad = 0 ] && echo "all 7 as expected"; exit $bad
+want L1 '^_Z10avx_switch'; want L1 '^_Z8avx_bits'                         # behind a switch or own bit numbers that only a check sets
+[ $bad = 0 ] && echo "all 9 as expected"; exit $bad

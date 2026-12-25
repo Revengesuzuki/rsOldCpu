@@ -5,6 +5,8 @@
             s += p[i] op i;                                                                                  \
         return s;                                                                                            \
     }
-G(avx_direct, +) G(avx_checked, -) G(avx_table, |) G(avx_disp, &) G(avx_late, *) extern volatile int k;
+G(avx_direct, +)
+G(avx_checked, -) G(avx_table, |) G(avx_disp, &) G(avx_late, *) G(avx_switch, ^)
+    G(avx_bits, >>) extern volatile int k;
 float seed(float a) { return a * 1.5f + k; }
 float startv = seed(2.f);
