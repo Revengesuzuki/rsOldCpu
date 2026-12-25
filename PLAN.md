@@ -60,6 +60,16 @@ The four false alarms: a Go program copies its CPU flags in a way the trial lose
 
 rsOldCpu should go on only if two things hold. The comparison with isa-check has to show that isa-check cannot tell checked code from unchecked code on these files. A third set of packages, opened only after the rules are frozen, then has to give at least 30 alarms that are not named after a CPU level, with at most 3 false. Reaching that needs the Go and exported-helper cases fixed, and CPU information stored in objects followed far enough to bring undecided files from 23% to about 10%. If the third set misses the target by 20 January, the tool should ship only as a release comparison that lists new instructions and makes no claim about checks, or stop.
 
+### Third set: rules frozen before it was opened
+
+Frozen on 25 December 2026, 19:04 (UTC+3), commit 435e4db. SHA-256 of `trial.cpp`, `run.sh` and `verdict.py`, concatenated in that order: `8dbbcc17ec8cad0bc48b58b9e6707ed157cdc586f5545f092e7aec8b1853adc9`. The set is a list of 1,265 package names from PyPI, npm and NuGet, none of them measured before, SHA-256 of the list starting with `7c1d65549ffb85c3`. Files that also occur in an older set are removed by hash.
+
+- Counted: alarms on files whose path does not name a CPU level.
+- Right: the file has newer code that runs without a check in that file. A second disassembler and reading the path decide. LZCNT counts, although old CPUs compute a different number instead of crashing.
+- Not settled counts as false.
+- Pass: at least 30 alarms, at most 3 false. The number of packages behind them is reported too, because one package can bring many similar files.
+- If it fails, the rules are not adjusted to this set.
+
 ### Why files stay undecided
 
 Development set, 39 files:
