@@ -1,6 +1,6 @@
 # rsOldCpu plan
 
-Written 25 December 2026, last updated the same day. Status: no release code yet. The accuracy target is not met. The start of the first version waits for the isa-check comparison.
+Written 25 December 2026, last updated the same day. Status: no release code yet. The accuracy target was missed a second time, on a third set that nobody had looked at (41 of 142 alarms wrong or not settled). Work on the first version has not started. It waits for the isa-check comparison and for a decision on what the tool may claim.
 
 rsOldCpu answers one question about a Windows release: will this build still start on the oldest processor you promise? It lists newer CPU instructions per function, looks for a CPU check in front of them, and compares the result with the previous release.
 
@@ -35,7 +35,9 @@ The first round used 489 files. It left 64 files undecided and 14 with unchecked
 
 All three columns were measured with the same program and the same alarm rule: only start-up paths and files that never ask about the CPU raise an alarm. The code is in [trial](trial/README.md).
 
-### Accuracy: the target is not met
+The later sections call this the first rule set. A second rule set replaced it on the evening of 25 December, see below.
+
+### Accuracy of the first rule set: the target is not met
 
 The target is at most 1 false alarm in 10.
 
@@ -58,7 +60,28 @@ The four false alarms: a Go program copies its CPU flags in a way the trial lose
 
 ### What the project needs to continue
 
-rsOldCpu should go on only if two things hold. The comparison with isa-check has to show that isa-check cannot tell checked code from unchecked code on these files. A third set of packages, opened only after the rules are frozen, then has to give at least 30 alarms that are not named after a CPU level, with at most 3 false. Reaching that needs the Go and exported-helper cases fixed, and CPU information stored in objects followed far enough to bring undecided files from 23% to about 10%. If the third set misses the target by 20 January, the tool should ship only as a release comparison that lists new instructions and makes no claim about checks, or stop.
+The third set has missed the target, so one of the two conditions has failed. The other one, that isa-check cannot tell checked code from unchecked code, has not been tested: isa-check has not been downloaded or run.
+
+By the rule written here before the test, the tool should now ship only as a release comparison that lists new instructions and makes no claim about checks, or stop. The deadline for another attempt at the target is 20 January. It would need the causes below fixed, new frozen rules and a fourth set.
+
+### Second rule set: what the four false alarms and the undecided files showed
+
+| Problem | Cause | Change |
+|---|---|---|
+| False alarm in a large program | The detection function returns its feature mask through the stack cookie check of MSVC. The trial threw the return value away at that call. This affected every file built with `/GS`. The mask is also built bit by bit behind CPUID tests, which the trial did not count. | Both are followed |
+| False alarm in a Go program | A switch is set to a constant behind the check, and later code only reads the switch | A switch that is only ever set behind a check counts as CPU information |
+| False alarm in a runtime library function | The switch that is never turned on sits 8 bytes behind an address the file takes | The address counts only up to the next variable that is written directly |
+| False alarm for exported helpers | Callers outside the file do the check | No alarm if the file checks for the same instruction set elsewhere, or if the export names the CPU level |
+
+On sets 1 and 2 this left 15 alarms on files not named after a CPU level, none of them known to be wrong. Six right alarms of the old rules became undecided: three in the development set, and three in set 1 whose names say the CPU level. Four files became new right alarms.
+
+Real problems were missed in the undecided files for three reasons:
+
+- The function is reached through a pointer and the file asks about the CPU for something else. Seen with POPCNT in an image codec that is built into six of the files, and with an SSE4.1 rounding function.
+- A branch near the call looks like a feature test but is not, for example a `setjmp` result or a mode flag.
+- The baseline itself is newer (x86-64-v2), so unchecked and checked code sit side by side.
+
+The change for this is the open path: in a file that asks about the CPU, an alarm needs direct calls with no possible feature test on the way, or two such steps right above the function. On the three old sets it reported 12 such files and all 12 were right. On the third set it did worse, see below. The causes that stay undecided by design are a check behind a "is this usable" callback in a crypto library (11 files with the same function, one of them read) and function pointers stored in objects.
 
 ### Third set: rules frozen before it was opened
 
@@ -69,6 +92,39 @@ Frozen on 25 December 2026, 19:04 (UTC+3), commit 435e4db. SHA-256 of `trial.cpp
 - Not settled counts as false.
 - Pass: at least 30 alarms, at most 3 false. The number of packages behind them is reported too, because one package can bring many similar files.
 - If it fails, the rules are not adjusted to this set.
+
+### Third set: result
+
+| | Files |
+|---|---|
+| Package names in the list | 1,265, of which 960 have Windows files |
+| x64 files measured | 6,652 |
+| Contain newer instructions | 1,941 |
+| Every use behind a check | 1,415 |
+| Undecided | 336 (17%, down from 24% with the first rule set on sets 1 and 2) |
+| No caller found | 17 |
+| Alarms | 173, of which 31 are on files named after a CPU level |
+
+| Counted alarms | Files | Packages |
+|---|---|---|
+| All | 142 | 72 |
+| Right | 101 | 44 |
+| Wrong: there is a check, or the code can never run | 24 | 15 |
+| Not settled, counts as wrong | 17 | 15 |
+
+**Missed.** 41 of 142 is 29%, and 17% if every unsettled one were right. The limit was 3 alarms. 21 of the right ones are modules of one vendor library whose loader picks them, although their names do not say so. Without them it is 41 of 121, or 34%.
+
+How they were judged: the 24 wrong ones each have a named cause that was checked in the file. Two of the right ones were run in QEMU, where they trap on Nehalem and work on Haswell, but only for a signalling NaN. For the other right ones the instruction counts and the listed path were looked at, not every path in the file.
+
+| Cause of the wrong alarms | Files |
+|---|---|
+| The same runtime library switch that is never turned on. The fix for set 1 was too narrow for the way it is laid out here. | 10 |
+| The check calls a function of the program's own core library, whose name the trial does not know | 5 |
+| Random number function of the GCC runtime. CPUID is checked in a neighbouring function that the trial does not connect with it. | 4 |
+| The CPU level goes through a jump table. The open path rule only looks at conditional branches. | 4 |
+| The CPU flag arrives as a function argument | 1 |
+
+The rules were not changed after this. The first and the fourth cause look easy to fix, but this set can no longer show whether a fix works.
 
 ### Why files stay undecided
 
@@ -102,6 +158,7 @@ The small test program with known answers now gives the expected result for all 
 ### Other known gaps
 
 - A check for the wrong feature, such as testing SSE4.1 and then using AVX, still counts as a check.
+- With the second rule set, two files of the third set show thousands of functions with a CPU check (13,352 and 3,194). Nobody has read them, and the tracking may be leaking there.
 - The compiler runtime is recognised by six fingerprints taken from these files. Other compiler versions need their own.
 
 ## First version (by 10 January)
@@ -130,7 +187,7 @@ C++20, CMake, GPL-3.0-or-later. Zydis and Zycore (MIT) are the only dependencies
 | 2 Jan | PE reader, decoder, function limits, CPU table, tests with known answers from MSVC, Clang and MinGW |
 | 7 Jan | Check detection, call paths, function pointers, MinGW start-up code |
 | 10 Jan | Release comparison, exit codes, Action, first working version |
-| 20 Jan | CPU information in objects, Go programs, exported helpers, third blind set with the go or stop decision |
+| 20 Jan | Go or stop decision. The third set was measured on 25 December and missed the target. |
 | 21 Jan on | Audit and bug fixes only |
 | 23 Jan | Final version ready |
 
