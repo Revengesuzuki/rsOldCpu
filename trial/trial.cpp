@@ -250,6 +250,7 @@ struct Ins {
     u8 len = 0, dst = 16, src = 16, mb = 16, mi = 16;
     bool mr = false, mw = false, wf = false, rf = false, glob = false, imm = false;
     u32 cmp = 0;
+    u8 w = 0;
     i64 iv = 0;
     u16 mn = 0;
 };
@@ -260,6 +261,7 @@ struct Blk {
     vector<int> pre;
     bool guard = false;
     bool tb = false;
+    bool soft = false; // behind a branch that might be a feature test
 };
 struct Fn {
     u32 a, b;
@@ -271,12 +273,13 @@ struct Fn {
     vector<std::pair<int, u32>> calls, ptrs;
     string name;
     int lvl = -1;
-    u32 from = 0;
+    bool plain = false, open = false;
+    u32 from = 0, pfrom = 0;
     bool gref = false;
     bool feat = false;
     vector<std::pair<int, u32>> data;
     int cause = 0;
-    bool ext = false, orph = false;
+    bool ext = false, orph = false, byname = false;
 };
 
 static int gpr(ZydisRegister r) {
@@ -325,6 +328,7 @@ struct An {
         o.rva = r;
         o.len = i.length;
         o.e = ext(i);
+        o.w = i.operand_width;
         auto m = i.mnemonic;
         o.mn = m;
         for (int k = 0; k < i.operand_count; k++)
@@ -758,8 +762,11 @@ struct An {
         for (char c : s0)
             s += tolower(c);
         for (const char *k :
-             {"cpu_flags", "cpu_has", "cpu_is", "cpuid", "cpu_feature", "cpu_support", "cpu_caps",
-              "cpufeature", "hassse", "hasavx", "has_avx", "has_sse", "cpuinfo_", "checkhardwaresupport"})
+             {"cpu_flags",       "cpu_has",        "cpu_is",       "cpuid",      "cpu_feature",
+              "cpu_support",     "cpu_caps",       "cpufeature",   "hassse",     "hasavx",
+              "has_avx",         "has_sse",        "cpuinfo",      "cpu_info",   "checkhardwaresupport",
+              "instruction_set", "instructionset", "simdlevel",    "simd_level", "supportsavx",
+              "supports_avx",    "supportssse",    "supports_sse", "isa_level"})
             if (s.find(k) != string::npos)
                 return true;
         return s0 == "IsProcessorFeaturePresent" || s0 == "GetEnabledXStateFeatures" ||
@@ -851,9 +858,12 @@ struct An {
         auto z = im.sec(c.disp);
         if (!z)
             return -1;
-        for (int k = 0; k < 16; k++)
+        for (int k = 0; k < 16; k++) {
             if (leaD.count(u32(c.disp - k)))
                 return -1;
+            if (k && wr.count(u32(c.disp - k)))
+                break; // another variable starts here
+        }
         int32_t v = 0;
         if (!im.rd(u32(c.disp), v))
             v = 0;
@@ -1158,7 +1168,8 @@ struct An {
                             s.r[q] = {};
                             s.c[q] = 0;
                         }
-                    s.c[0] = o;
+                    if (cl & 1)
+                        s.c[0] = o;
                     s.fc = 0;
                     continue;
                 }
@@ -1285,6 +1296,9 @@ struct An {
                             s.r[q] = {};
                         s.c[q] = c;
                     }
+                if (f.cpuid && n < 400 && b.guard && x.imm && !x.mw && x.dst < 16 && x.dst != 4 && flow &&
+                    (x.wr >> x.dst & 1))
+                    s.c[x.dst] |= 1; // features |= bit behind a CPUID test
                 if (x.op == O_MOV && x.dst < 16 && !x.mw)
                     s.r[x.dst] = sv;
                 if (x.wf)
@@ -1421,6 +1435,12 @@ struct An {
     u32 leafWr(Fn &f) {
         if (f.lw)
             return f.lw;
+        // the stack cookie check runs just before RET and keeps the return value
+        if (!f.bl.empty() && f.bl.size() <= 5) {
+            auto &x = f.bl[entry(f)].in[0];
+            if (x.mn == ZYDIS_MNEMONIC_CMP && x.glob && x.mr && (x.dst == 1 || x.src == 1))
+                return f.lw = 1u << 1;
+        }
         u32 m = 1;
         for (auto &b : f.bl)
             for (auto &x : b.in) {
@@ -1444,6 +1464,37 @@ struct An {
             again = true;
         }
     }
+    struct GW {
+        u32 a, fn, bl;
+        bool set;
+    };
+    vector<GW> gw; // direct writes to globals; set: a constant other than the initial value
+    // R2: a switch whose every change happens behind a CPU check tells the same as the check
+    void switches() {
+        for (size_t i = 0; i < gw.size();) {
+            size_t j = i;
+            bool ok = false, all = true;
+            for (; j < gw.size() && gw[j].a == gw[i].a; j++) {
+                bool g = fn[gw[j].fn].bl[gw[j].bl].guard;
+                if (gw[j].set && g)
+                    ok = true;
+                else
+                    all = false;
+            }
+            u32 a = gw[i].a;
+            i = j;
+            if (!ok || !all || G.count(a))
+                continue;
+            bool al = relocs.count(a);
+            for (int k = 0; k < 16 && !al; k++) {
+                al = leaD.count(a - k);
+                if (k && wr.count(a - k))
+                    break;
+            }
+            if (!al)
+                gadd(a);
+        }
+    }
     bool again = false;
     std::set<u32> tables;
     std::unordered_set<u32> ptrOut;
@@ -1462,17 +1513,59 @@ struct An {
             chg = true;
     }
 
+    // Could this branch be a feature test the tracking missed? Bit tests, and small values compared for
+    // equality or against a stored level. Pointer checks and loop bounds are not.
+    bool maybe(Blk &b) {
+        auto &l = b.in.back();
+        if (l.op != O_JCC || b.in.size() < 2)
+            return false;
+        int ci = (int)b.in.size() - 2;
+        while (ci > 0 && !b.in[ci].wf)
+            ci--;
+        auto &c = b.in[ci];
+        bool eq = l.mn == ZYDIS_MNEMONIC_JZ || l.mn == ZYDIS_MNEMONIC_JNZ;
+        for (int k = ci - 1; k >= 0 && c.mn != ZYDIS_MNEMONIC_BT; k--) {
+            auto &y = b.in[k];
+            if (y.op == O_CALL || y.op == O_CALLI) {
+                string nm = y.op == O_CALL ? thunk(y.tgt) : y.glob && imp.count(y.disp) ? imp[y.disp] : "";
+                if (!nm.empty() && !featImport(nm) && !(c.rd & ~1u) && !c.mr && (c.rd & 1))
+                    return false;
+                break;
+            }
+            if (y.wr & 1)
+                break;
+        }
+        if (c.mn == ZYDIS_MNEMONIC_BT || c.op == O_CALL || c.op == O_CALLI || !c.wf)
+            return true;
+        if (c.mn == ZYDIS_MNEMONIC_TEST) {
+            if (c.imm)
+                return true;
+            return c.w < 64 && (eq || l.mn == ZYDIS_MNEMONIC_JS || l.mn == ZYDIS_MNEMONIC_JNS);
+        }
+        if (c.mn == ZYDIS_MNEMONIC_CMP) {
+            if (c.mr && c.glob)
+                return true;
+            return eq && (c.w < 64 || c.imm);
+        }
+        return eq && c.w < 64; // and, shr, dec, or
+    }
+
     // Can some outcome of the feature tests keep block B from running? Least fixpoint of
     // "B stays reachable": any successor at an ordinary branch, every successor at a feature branch.
     void guards(Fn &f, vector<char> &tb, int en) {
+        vector<char> g;
+        solve(f, tb, en, g);
+        for (size_t b = 0; b < f.bl.size(); b++) {
+            f.bl[b].guard = g[b];
+            f.bl[b].tb = tb[b];
+        }
+    }
+    void solve(Fn &f, vector<char> &tb, int en, vector<char> &out) {
         int n = f.bl.size();
         bool any = false;
-        for (auto &b : f.bl)
-            b.guard = false;
-        for (int b = 0; b < n; b++) {
-            f.bl[b].tb = tb[b];
+        out.assign(n, 0);
+        for (int b = 0; b < n; b++)
             any |= tb[b];
-        }
         if (!any)
             return;
         vector<vector<int>> suc(n), pre(n);
@@ -1516,7 +1609,7 @@ struct An {
             if (easy[B])
                 continue;
             if (!live[B]) {
-                f.bl[B].guard = true;
+                out[B] = 1;
                 continue;
             }
             vector<int> st{B};
@@ -1535,7 +1628,7 @@ struct An {
                 }
             }
             if (mark[en] != B)
-                f.bl[B].guard = true;
+                out[B] = 1;
         }
     }
 
@@ -1719,6 +1812,15 @@ struct An {
             }
             return false;
         };
+        for (size_t k = 0; k < fn.size(); k++)
+            for (size_t b = 0; b < fn[k].bl.size(); b++)
+                for (auto &x : fn[k].bl[b].in)
+                    if (x.glob && x.mw && !im.exec(x.disp)) {
+                        u8 v = 0;
+                        im.rd(u32(x.disp), v);
+                        gw.push_back({u32(x.disp), (u32)k, (u32)b, x.op == O_MOV && x.imm && u8(x.iv) != v});
+                    }
+        std::sort(gw.begin(), gw.end(), [](auto &x, auto &y) { return x.a < y.a; });
         // small leaf helpers such as "flags & bit" need a summary before their callers run
         for (auto &f : fn)
             if (f.bl.size() <= 6)
@@ -1731,6 +1833,7 @@ struct An {
                     f.feat = true;
                     taint(f, false);
                 }
+            switches();
         } while (chg && ++rounds < 12);
         for (auto &f : fn) {
             if (f.feat) {
@@ -1899,7 +2002,7 @@ struct An {
                     if (it == idx.end())
                         continue;
                     Fn &f = fn[it->second];
-                    if (!newer(f) && (z ? f.lvl < 0 : !used.count(e.first)))
+                    if (!newer(f) && !named(e.second) && (z ? f.lvl < 0 : !used.count(e.first)))
                         up(e.first, 3, 0);
                 }
                 all();
@@ -1911,6 +2014,7 @@ struct An {
             if (it == idx.end())
                 continue;
             Fn &f = fn[it->second];
+            f.byname = named(e.second);
             if (f.lvl < 0) {
                 f.lvl = 0;
                 f.ext = true;
@@ -1919,6 +2023,70 @@ struct An {
                 f.ext = true;
         }
         all();
+        // plain paths: direct calls from start-up or an export with no branch that might be a feature test
+        {
+            for (auto &f : fn) {
+                vector<char> t, g;
+                for (auto &b : f.bl)
+                    t.push_back(b.tb || maybe(b));
+                if (!f.bl.empty())
+                    solve(f, t, entry(f), g);
+                for (size_t b = 0; b < f.bl.size(); b++)
+                    f.bl[b].soft = g[b] || f.bl[b].guard;
+            }
+            vector<u32> st;
+            auto go = [&](u32 t, u32 fr) {
+                auto it = idx.find(t);
+                if (it != idx.end() && !fn[it->second].plain && fn[it->second].lvl >= 3) {
+                    fn[it->second].plain = true;
+                    fn[it->second].pfrom = fr;
+                    st.push_back(it->second);
+                }
+            };
+            for (u32 r : roots)
+                go(r, 0);
+            for (auto &e : exn)
+                if (auto it = idx.find(e.first);
+                    it != idx.end() && !newer(fn[it->second]) && fn[it->second].lvl >= 3 && !named(e.second))
+                    go(e.first, 0);
+            while (!st.empty()) {
+                Fn &f = fn[st.back()];
+                st.pop_back();
+                for (auto &c : f.calls)
+                    if (c.first >= 0 && !f.bl[c.first].soft)
+                        go(c.second, f.a);
+            }
+        }
+        // or two call steps upwards that are free of possible feature tests, whatever comes before them
+        {
+            vector<vector<int>> by(fn.size());
+            for (size_t k = 0; k < fn.size(); k++)
+                for (auto &c : fn[k].calls)
+                    if (auto it = idx.find(c.second);
+                        it != idx.end() && fn[k].lvl >= 3 && c.first >= 0 && !fn[k].bl[c.first].soft)
+                        by[it->second].push_back((int)k);
+            auto thunkish = [&](int k) { return fn[k].bl.size() == 1 && fn[k].bl[0].in.size() == 1; };
+            for (size_t k = 0; k < fn.size(); k++) {
+                Fn &f = fn[k];
+                if (f.lvl < 3 || !newer(f))
+                    continue;
+                std::set<std::pair<int, int>> seen{{(int)k, 0}};
+                vector<std::pair<int, int>> st{{(int)k, 0}};
+                while (!st.empty() && !f.open) {
+                    auto [g, d] = st.back();
+                    st.pop_back();
+                    for (int u : by[g]) {
+                        int e = d + !thunkish(u);
+                        if (u == (int)k)
+                            continue;
+                        if (e >= 2)
+                            f.open = true;
+                        else if (seen.insert({u, e}).second)
+                            st.push_back({u, e});
+                    }
+                }
+            }
+        }
         // tables nobody refers to, then functions nobody refers to
         for (auto &d : slots)
             if (!nl.count(d.first)) {
@@ -1941,6 +2109,17 @@ struct An {
     }
     bool extq = false;
     u32 allow = 0;
+    // the export's own name says which CPU it is for, so its caller has to check
+    static bool named(const string &s0) {
+        string s;
+        for (char c : s0)
+            s += tolower(c);
+        for (const char *k : {"avx", "sse4", "sse_4", "ssse3", "popcnt", "lzcnt", "aesni", "shani", "sha_ni",
+                              "clmul", "bmi1", "bmi2", "fma3", "x86_64_v"})
+            if (s.find(k) != string::npos)
+                return true;
+        return false;
+    }
     bool ent(const string &s) { return s.rfind("PyInit_", 0) == 0 || s.rfind("napi_register", 0) == 0; }
     bool newer(Fn &f) { return f.xm & ~allow; }
 };
@@ -2007,13 +2186,13 @@ int main(int c, char **v) {
                 continue;
             std::map<int, std::pair<int, int>> best;
             u32 m = 0, at = 0;
-            int bl = -3;
+            int bl = -4;
             for (auto &b : f.bl)
                 for (auto &x : b.in)
                     if (x.e && !(allow >> x.e & 1)) {
                         int l = b.guard ? std::max(1, std::min(f.lvl, 1)) : f.lvl;
                         if (!l)
-                            l = f.ext ? -1 : f.orph ? -2 : 0;
+                            l = f.ext ? (f.byname ? -3 : -1) : f.orph ? -2 : 0;
                         auto &r = best[x.e];
                         if (!r.second || l > r.first)
                             r = {l, 1};
@@ -2023,8 +2202,13 @@ int main(int c, char **v) {
                             at = x.rva;
                         }
                     }
+            u32 pl = 0;
+            for (auto &b : f.bl)
+                for (auto &x : b.in)
+                    if (x.e && !(allow >> x.e & 1) && (f.plain || f.open) && !b.soft)
+                        pl |= 1u << x.e;
             for (auto &e : best)
-                T[e.first][e.second.first]++;
+                T[e.first][e.second.first]++, T[e.first][9] += pl >> e.first & 1;
             string s;
             for (int k = 1; k < NEXT; k++)
                 if (m >> k & 1)
@@ -2036,12 +2220,13 @@ int main(int c, char **v) {
                                  snprintf(t, 20, "%x", at);
                                  return string(t);
                              }() +
-                             " " + f.name + (A.initfn.count(f.a) ? " [init]" : "")});
+                             " " + (pl ? "[open] " : "") + f.name + (A.initfn.count(f.a) ? " [init]" : "")});
         }
-        printf("   ext start export pointer checked extonly orphan none\n");
+        printf("   ext start export pointer checked extonly orphan none open byname\n");
         for (auto &e : T)
-            printf("   %-9s %7d %7d %7d %7d %7d %7d %7d\n", EN[e.first], e.second[4], e.second[3],
-                   e.second[2], e.second[1], e.second[-1], e.second[-2], e.second[0]);
+            printf("   %-9s %7d %7d %7d %7d %7d %7d %7d %7d %7d\n", EN[e.first], e.second[4], e.second[3],
+                   e.second[2], e.second[1], e.second[-1], e.second[-2], e.second[0], e.second[9],
+                   e.second[-3]);
         if (list) {
             std::sort(L.rbegin(), L.rend());
             for (auto &t : L) {
@@ -2262,6 +2447,8 @@ int main(int c, char **v) {
                 auto &f = A.fn[A.idx[a]];
                 printf("   chain %x L%d %s%s\n", a, f.lvl, f.name.c_str(),
                        A.initfn.count(a) ? " [init]" : "");
+                if (f.plain)
+                    f.from = f.pfrom;
                 if (show++ > 40)
                     break;
             }
