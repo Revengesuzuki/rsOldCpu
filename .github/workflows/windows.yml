@@ -12,6 +12,10 @@ jobs:
       - run: cmake -S . -B build -A x64
       - run: cmake --build build --config Release --parallel
       - run: ctest --test-dir build -C Release --output-on-failure
+      # the test programs once more as 32-bit programs
+      - run: cmake -S . -B build32 -A Win32
+      - run: cmake --build build32 --config Release --parallel
+      - run: ctest --test-dir build32 -C Release --output-on-failure
       # the tool has to start on old processors too
       - run: build\Release\rsoldcpu.exe check build\Release\rsoldcpu.exe
       # goes into action.yml
