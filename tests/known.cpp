@@ -30,6 +30,7 @@ int main(int argc, char **argv) {
         want = {{1, "avx_direct", Result::NoCheck},
                 {3, "avx_table", Result::NoCheck},
                 {8, "avx_unread", Result::NoCheck}, // wrong, a known gap: this code can never run
+                {9, "avx_option", Result::NoCheck}, // wrong as well: no code sets the option that picks it
                 {10, "start value", Result::NoCheck}};
     FileReport r = checkFile(argv[1], "test", has);
     Analysis a;
