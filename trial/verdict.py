@@ -4,22 +4,26 @@ import collections, glob, os, re, sys
 
 ORDER = ["nothing newer", "alarm: start-up path", "alarm: file never asks the CPU",
          "alarm: open path in a file that asks", "undecided: CPU info kept in an object", "undecided: other",
-         "undecided: exported only", "checked", "no caller found"]
+         "undecided: exported only", "undecided: checks at start-up and stops with a message", "checked", "no caller found"]
 # the loader of such a file picks it after its own check
 NAMED = re.compile(r"avx|sse4|ssse3|_v[234]\b|shani|aesni|clmul|bmi|haswell|skylake|sandybridge|ivybridge|icelake|"
                    r"alderlake|cannonlake|cascadelake|cooperlake|sapphire|nehalem|zen\d|piledriver", re.I)
 
 
-def verdict(user, heap, rows):
-    n = [sum(r[i] for r in rows) for i in range(9)]
+def verdict(user, heap, refuses, rows):
+    # RDRAND and RDSEED always have a fallback next to them, so they never raise an alarm
+    n = [sum(r[i] for name, r in rows if name != "RDRAND") for i in range(9)]
     start, export, pointer, checked, only_exported, _, _, is_open, by_name = n
-    # an exported helper is no alarm when the file checks for the same feature elsewhere
-    helper = sum(r[4] for r in rows if not r[3])
     if not any(n):
         return ORDER[0]
-    if not user and start:
+    if refuses and (start or export or pointer):
+        return ORDER[7]
+    # The standard library checks before its own vector code. A few unchecked uses of the same instruction set are
+    # then more likely checks that the trial lost.
+    clear = [r for name, r in rows if name != "RDRAND" and 2 * (r[0] + r[1] + r[2]) > r[3]]
+    if not user and any(r[0] for r in clear):
         return ORDER[1]
-    if not user and (export or pointer or helper):
+    if not user and any(r[1] or r[2] for r in clear):
         return ORDER[2]
     if is_open:
         return ORDER[3]
@@ -27,7 +31,7 @@ def verdict(user, heap, rows):
         return ORDER[4] if heap else ORDER[5]
     if only_exported or by_name:
         return ORDER[6]
-    return ORDER[7] if checked else ORDER[8]
+    return ORDER[8] if checked else ORDER[9]
 
 
 groups = collections.defaultdict(list)
@@ -37,12 +41,12 @@ for path in glob.glob(os.path.join(sys.argv[1], "out_*.txt")):
     for line in open(path, errors="replace"):
         if line.startswith("@@ "):
             name = line[3:].strip()
-        head = head or re.match(r"== .+ user=(\d) heap=(\d+) ", line)
+        head = head or re.match(r"== .+ user=(\d) heap=(\d+) refuse=(\d) ", line)
         if re.match(r"   [A-Z][\w./]+ +\d", line):
-            rows.append([int(v) for v in line.split()[1:10]])
+            rows.append((line.split()[0], [int(v) for v in line.split()[1:10]]))
     if head:
         total += 1
-        groups[verdict(int(head[1]), int(head[2]), rows)].append(name)
+        groups[verdict(int(head[1]), int(head[2]), int(head[3]), rows)].append(name)
 
 for k in ORDER:
     named = sum(bool(NAMED.search(x)) for x in groups[k])
