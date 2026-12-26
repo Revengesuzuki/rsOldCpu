@@ -8,7 +8,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - run: cmake -S . -B build -A x64
       - run: cmake --build build --config Release --parallel
       - run: ctest --test-dir build -C Release --output-on-failure
@@ -16,7 +16,7 @@ jobs:
       - run: build\Release\rsoldcpu.exe check build\Release\rsoldcpu.exe
       # goes into action.yml
       - run: (Get-FileHash build\Release\rsoldcpu.exe).Hash.ToLower()
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: rsoldcpu
           path: |
