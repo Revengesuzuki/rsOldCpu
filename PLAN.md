@@ -1,6 +1,6 @@
 # rsOldCpu plan
 
-Written 25 December 2026, last updated 26 December. Status: the third rule set passed the accuracy target on the fourth set (2 of 31 packages wrong, limit 3), after two rule sets had missed it. Work on the first version has started.
+Written 25 December 2026, last updated 26 December. Status: the third rule set passed the accuracy target on the fourth set (2 of 31 packages wrong, limit 3), after two rule sets had missed it. The first version is in `src/` and gives the same verdicts as the trial. Not tried on Windows yet.
 
 rsOldCpu answers one question about a Windows release: will this build still start on the oldest processor you promise? It lists newer CPU instructions per function, looks for a CPU check in front of them, and compares the result with the previous release.
 
@@ -259,6 +259,23 @@ The small test program with known answers now gives the expected result for all 
 9. GitHub Action that runs the same command.
 
 C++20, CMake, GPL-3.0-or-later. Zydis and Zycore (MIT) are the only dependencies.
+
+### State on 26 December
+
+Points 1 to 8 are written. Compared with the frozen trial on all 7,353 files of the fourth set, the program gives the same verdict on every x64 file it checks. 2,287 files are reported as "not checked": 32-bit, ARM64 and .NET. The trial had counted some of the .NET files as x64 files with nothing newer or without a caller.
+
+Small decisions:
+
+- The default oldest processor is `windows10` (SSE3 and CMPXCHG16B), the setting of all measurements.
+- With `--old`, only instruction sets that the old file did not already use without a check count as problems. Function by function would mark every recompiled function as new.
+- Files named after a CPU level are mentioned and do not fail, unless `--strict` is given.
+- Skipped files do not change the exit code. A damaged file gives 2.
+- Precompiled .NET code (ReadyToRun) is not checked, because the .NET runtime looks at the processor before it uses that code.
+- One of the two wrong alarms of the fourth set is a known-answer case now, with the wrong answer written down as known. The other one is still missing.
+
+Known answers pass with MinGW-w64. With Clang two of the twelve answers are weaker, "undecided" where MinGW gets an exact one. Damaged input: 1,500 changed copies of one program under the address and undefined behaviour sanitizers, no crash and no hang. That run found an endless loop on damaged section sizes, now fixed.
+
+Next: the Windows job with MSVC, then the GitHub Action that runs the released program, then the second wrong alarm as a test. `trial/` goes away after that.
 
 ## Dates
 
