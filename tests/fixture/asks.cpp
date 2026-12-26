@@ -3,7 +3,7 @@
 #include <cstdio>
 int avx_direct(const int *, int), avx_checked(const int *, int), avx_table(const int *, int),
     avx_pointer(const int *, int), avx_late(const int *, int), avx_switch(const int *, int),
-    avx_bits(const int *, int);
+    avx_bits(const int *, int), avx_mode(const int *, int);
 volatile unsigned mark;
 volatile int one = 1;
 static LOOP(plain, 100, ^)
@@ -35,6 +35,11 @@ static NOINLINE int late(const int *p, int n) { // the check comes too late
     int r = avx_late(p, n);
     return has_avx2() ? r + 1 : r;
 }
+// No CPU check, but it looks like one. The result is undecided and has to name this branch.
+static NOINLINE int by_mode(const int *p, int n, int mode) {
+    mark = 0x5afe0000u + 20;
+    return mode & 8 ? avx_mode(p, n) + 1 : 0;
+}
 // Not inside main: code behind a counted loop in the same function comes out as undecided, see PLAN.md
 static NOINLINE void fill(int *d, int c) {
     for (int i = 0; i < 64; i++)
@@ -43,6 +48,7 @@ static NOINLINE void fill(int *d, int c) {
 // Not main itself: the Microsoft runtime has branches in front of main, so only calls from here on count as free
 static NOINLINE int work(int c) {
     int d[64];
+    mark = 0x5afe0000u + 21;
     fill(d, c);
     int r = 0;
     if (has_avx2()) {
@@ -63,6 +69,7 @@ static NOINLINE int work(int c) {
         r += avx_direct(d, 64);
     if (c > 2)
         r += late(d, 64);
+    r += by_mode(d, 64, c);
     return r;
 }
 int main(int c, char **) {
