@@ -8,6 +8,7 @@ LOOP(avx_late, 5, *)
 LOOP(avx_switch, 6, ^)
 LOOP(avx_bits, 7, >>)
 LOOP(avx_unread, 8, -)
+LOOP(avx_option, 9, +)
 static float seed(float a) {
     mark = 0x5afe000a;
     return a * 1.5f + (float)one;
