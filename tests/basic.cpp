@@ -67,6 +67,23 @@ int main() {
     CHECK(!namedAfterCpu("driver_v31.dll") && !namedAfterCpu("codec.dll"));
 
     CHECK(checkFile("does-not-exist.dll", "x", 0).verdict == Verdict::Broken);
+    // No unwind table, and every instruction calls the next one: thousands of functions that all reach to the
+    // end. The analysis has to give up before the memory runs out.
+    auto chain = pe(0x8664, 0x20b);
+    auto put = [&](size_t o, u32 v) { memcpy(&chain[o], &v, 4); };
+    chain[0x46] = 1;
+    put(0x68, 0x1000);
+    put(0x148 + 8, 100000);
+    put(0x148 + 12, 0x1000);
+    put(0x148 + 16, 100000);
+    put(0x148 + 20, 1024);
+    put(0x148 + 36, 0x60000020);
+    for (int k = 0; k < 20000; k++)
+        chain.insert(chain.end(), {0xe8, 0, 0, 0, 0});
+    std::ofstream("chain.exe", std::ios::binary).write((const char *)chain.data(), chain.size());
+    FileReport r = checkFile("chain.exe", "x", 0);
+    CHECK(r.verdict == Verdict::NotChecked && !r.why.empty());
+
     if (!bad)
         puts("ok");
     return bad;
