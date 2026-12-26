@@ -35,10 +35,14 @@ static NOINLINE int late(const int *p, int n) { // the check comes too late
     int r = avx_late(p, n);
     return has_avx2() ? r + 1 : r;
 }
-int main(int c, char **) {
-    int d[64];
+// Not inside main: code behind a counted loop in the same function comes out as undecided, see PLAN.md
+static NOINLINE void fill(int *d, int c) {
     for (int i = 0; i < 64; i++)
         d[i] = i * c;
+}
+int main(int c, char **) {
+    int d[64];
+    fill(d, c);
     int r = 0;
     if (has_avx2()) {
         pointer = avx_pointer;
