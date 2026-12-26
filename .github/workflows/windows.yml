@@ -14,6 +14,8 @@ jobs:
       - run: ctest --test-dir build -C Release --output-on-failure
       # the tool has to start on old processors too
       - run: build\Release\rsoldcpu.exe check build\Release\rsoldcpu.exe
+      # goes into action.yml
+      - run: (Get-FileHash build\Release\rsoldcpu.exe).Hash.ToLower()
       - uses: actions/upload-artifact@v4
         with:
           name: rsoldcpu

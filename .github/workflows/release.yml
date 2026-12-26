@@ -1,0 +1,62 @@
+name: Release
+# Attaches the program of the last Windows build to a new release, then runs the action on it
+on:
+  release:
+    types: [published]
+permissions:
+  contents: read
+jobs:
+  files:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: |
+          grep -qx " *VERSION: $TAG" action.yml
+          read -r run commit < <(gh run list --workflow windows.yml --status success --limit 1 \
+            --json databaseId,headSha --jq '.[0] | "\(.databaseId) \(.headSha)"')
+          # the program was built from the sources of this release
+          git diff --exit-code --stat "$commit" HEAD -- src CMakeLists.txt
+          gh run download "$run" --name rsoldcpu --dir out
+          mv out/build/Release/rsoldcpu.exe out/
+          echo "$(sed -n 's/^ *SHA256: "\(.*\)"/\1/p' action.yml)  out/rsoldcpu.exe" | sha256sum --check
+          gh release upload "$TAG" out/rsoldcpu.exe out/LICENSE out/NOTICE out/THIRD-PARTY.md
+  action:
+    needs: files
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - shell: bash
+        run: |
+          mkdir good bad
+          cd tests/fixture
+          g++ -O3 -mavx2 -c fast.cpp -o fast.o
+          g++ -O2 -static silent.cpp fast.o -o ../../bad/silent.exe
+          printf 'int main() {}' > empty.cpp
+          g++ -O2 -static empty.cpp -o ../../good/empty.exe
+      - uses: ./
+        with:
+          path: good
+      - id: bad
+        continue-on-error: true
+        uses: ./
+        with:
+          path: |
+            good
+            bad
+          cpu: nehalem
+      - uses: ./
+        with:
+          path: bad
+          old: bad
+      - if: steps.bad.outcome != 'failure'
+        run: exit 1
