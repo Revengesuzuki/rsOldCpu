@@ -49,6 +49,20 @@ Each use of a newer instruction gets a level:
 17. All other unchecked uses are undecided.
 18. BMI1 and BMI2 count as one set in rule 12, as they did in the measurement.
 
+## 32-bit files
+
+Read with `--x86` only. The levels and rules 1 to 18 are the same. A 32-bit file has no `.pdata`, it keeps tables between the functions, and an address looks like any other number. So these rules come on top:
+
+19. The start-up code of the Microsoft runtime runs CPUID in every program. It is recognised by the two Atom models that all its builds compare, `0xfff3ff0` and `0x106c0`. The older SSE2 test of Visual C++ 2008 and 2010 is recognised by its fingerprint.
+20. Functions start at the entry point, at exports and call targets, and at pointers that lead to something that reads as compiled code: no instructions like AAM or a far jump, and every relocated constant inside an instruction. What is left between the functions is searched with relocated constants. Such a function has no caller, but it may write a variable that other code tests.
+21. The entries of a table that `JMP [table + index * 4]` names are places inside a function and no function pointers. The table ends at the next address that code names or at the first entry without a relocation.
+22. An instruction that reads `[table + index]` takes no address of a function. A read of a byte or a float gives no function pointer, and neither does a constant without a relocated address in it. Code that reads one pointer does not reach the pointers behind it.
+23. The constants inside of instructions are not stored addresses. Only an address that an instruction loads or that lies in data spoils rule 7.
+24. Rule 7 also decides `MOV reg, [variable]` followed by CMP or TEST, and TEST and BT on the variable itself.
+25. A test of a high bit (16 or above) of a word that starts as 0 and that no code writes by its address counts as a check. Crypto libraries test such words, and without their set-up function the faster code never runs.
+26. A constructor list of MinGW needs code that calls through it. Function pointers between -1 and 0 are common in other tables.
+27. Code without optimization keeps the answer of a test as 0 or 1 in a local variable. In a function of up to 12 blocks that tests CPU information, constants written behind that test count as CPU information.
+
 ## Branches named for undecided results
 
 An undecided result with a path names up to two branches, the nearest first and one for each function on the path. A branch is named when it might be a feature test as rule 13 describes and one of its outcomes keeps the newer code, or the call that leads there, from running. If no single branch decides, the nearest of those that decide together is named. A step of the path with a call that no such branch guards is passed over.
