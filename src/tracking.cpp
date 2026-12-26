@@ -57,6 +57,32 @@ u32 Analysis::nodeOf(i64 a) {
     return it == nodes.begin() ? u32(a) : *--it;
 }
 
+// x86: can this read of a variable or table give a code pointer? A constant that lies in front of a pointer
+// table does not, and neither does a table of bytes or floats.
+bool Analysis::readsPointers(const Ins &x) {
+    if (!x86() || relocs.empty() || x.op == Op::Lea || (x.ref && !x.table))
+        return true;
+    switch (x.mn) {
+    case ZYDIS_MNEMONIC_MOVZX:
+    case ZYDIS_MNEMONIC_MOVSX:
+    case ZYDIS_MNEMONIC_MOVSS:
+    case ZYDIS_MNEMONIC_MOVSD:
+    case ZYDIS_MNEMONIC_ADDSS:
+    case ZYDIS_MNEMONIC_ADDSD:
+    case ZYDIS_MNEMONIC_MULSS:
+    case ZYDIS_MNEMONIC_MULSD:
+    case ZYDIS_MNEMONIC_FLD:
+        return false;
+    default:
+        break;
+    }
+    u32 from = x.table ? x.ref : u32(x.disp);
+    for (u32 k = 0; k < (x.table ? 256u : 32u); k++)
+        if (relocs.count(from + k))
+            return true;
+    return false;
+}
+
 u32 Analysis::liveArguments(Fn &f) {
     if (f.blocks.empty())
         return 0;
@@ -99,6 +125,19 @@ u32 Analysis::liveArguments(Fn &f) {
     return out;
 }
 
+// x86: the variable in "MOV reg, [variable]" in front of a compare or test of that register
+const Ins *Analysis::loadedBefore(const Blk &b, int compare) {
+    auto &c = b.code[compare];
+    if (!x86() || c.mr || c.dst > 15 || (!c.imm && !(c.mn == ZYDIS_MNEMONIC_TEST && c.dst == c.src)))
+        return nullptr;
+    for (int k = compare - 1; k >= 0; k--)
+        if (b.code[k].wr >> c.dst & 1) {
+            auto &y = b.code[k];
+            return y.op == Op::Mov && y.mr && y.glob ? &y : nullptr;
+        }
+    return nullptr;
+}
+
 int Analysis::decided(Blk &b) {
     alias = false;
     auto &l = b.code.back();
@@ -119,25 +158,47 @@ int Analysis::decided(Blk &b) {
                 break;
             }
     }
-    if (c.mn != ZYDIS_MNEMONIC_CMP || !c.glob || !known || !c.mr || c.mw || written.count(c.disp) ||
-        cpuGlobals.count(u32(c.disp)))
+    const Ins *from = &c;
+    bool bits = false, bit = false;
+    if (x86()) {
+        bits = c.mn == ZYDIS_MNEMONIC_TEST;
+        bit = c.mn == ZYDIS_MNEMONIC_BT;
+        if (bits && !c.imm && c.dst == c.src)
+            civ = -1, known = true;
+        if (auto load = loadedBefore(b, ci))
+            from = load;
+    }
+    if ((c.mn != ZYDIS_MNEMONIC_CMP && !bits && !bit) || !from->glob || !known || !from->mr || from->mw ||
+        written.count(from->disp) || cpuGlobals.count(u32(from->disp)))
         return -1;
-    auto z = image.sec(c.disp);
+    auto z = image.sec(from->disp);
     if (!z)
         return -1;
     for (int k = 0; k < 16; k++) {
-        if (addressed.count(u32(c.disp - k))) {
+        if (addressed.count(u32(from->disp - k))) {
             alias = true;
             return -1;
         }
-        if (k && written.count(u32(c.disp - k)))
+        if (k && written.count(u32(from->disp - k)))
             break; // another variable starts here
     }
     int32_t v = 0;
-    if (!image.rd(u32(c.disp), v))
+    if (!image.rd(u32(from->disp), v))
         v = 0;
-    if (relocs.count(u32(c.disp)))
+    if (relocs.count(u32(from->disp)))
         return -1;
+    if (x86() && (from->w == 8 || from->mn == ZYDIS_MNEMONIC_MOVZX))
+        v = i8(v);
+    if (bit) {
+        if (l.mn != ZYDIS_MNEMONIC_JB && l.mn != ZYDIS_MNEMONIC_JNB)
+            return -1;
+        return (v >> (civ & 31) & 1) == (l.mn == ZYDIS_MNEMONIC_JB);
+    }
+    if (bits) {
+        if (l.mn != ZYDIS_MNEMONIC_JZ && l.mn != ZYDIS_MNEMONIC_JNZ)
+            return -1;
+        return !(v & civ) == (l.mn == ZYDIS_MNEMONIC_JZ);
+    }
     int32_t i = civ;
     bool t;
     switch (l.mn) {
@@ -185,6 +246,11 @@ bool Analysis::zeroSwitch(Blk &b) {
             int32_t v = 0;
             image.rd(u32(c.disp), v);
             auto &l = b.code.back();
+            if (auto load = loadedBefore(b, k)) {
+                image.rd(u32(load->disp), v);
+                return !v && load->w == 32 && (c.mn == ZYDIS_MNEMONIC_TEST || !c.iv) &&
+                       (l.mn == ZYDIS_MNEMONIC_JZ || l.mn == ZYDIS_MNEMONIC_JNZ);
+            }
             return c.mn == ZYDIS_MNEMONIC_CMP && c.glob && c.w == 32 && !v && (!c.imm || !c.iv) &&
                    (l.mn == ZYDIS_MNEMONIC_JZ || l.mn == ZYDIS_MNEMONIC_JNZ);
         }
@@ -220,7 +286,7 @@ bool Analysis::pure(Fn &f) {
             if (x.mr && x.op != Op::Pop && !(x.glob && isCpuGlobal(x.disp)) && x.mb != 4 &&
                 !(x86() && x.mb == 5))
                 return false;
-            if (x.mw && x.mb != 4)
+            if (x.mw && x.mb != 4 && !(x86() && x.mb == 5))
                 return false;
         }
     return true;
@@ -640,7 +706,7 @@ void Walk::instruction(const Ins &x) {
         if (x.rf)
             c |= s.fc;
     }
-    if (x.ref && x.op != Op::Lea)
+    if (x.ref && !x.table && x.op != Op::Lea)
         refer({1, x.ref});
     switch (x.op) {
     case Op::Cpuid:
@@ -957,13 +1023,13 @@ void Walk::run(bool rec) {
             f.ptrs.push_back({-1, s});
         for (size_t k = 0; k < n; k++)
             for (auto &x : f.blocks[k].code)
-                if (x.glob && (x.op == Op::Lea || x.mr) && !A.image.exec(x.disp)) {
+                if (x.glob && (x.op == Op::Lea || x.mr) && !A.image.exec(x.disp) && A.readsPointers(x)) {
                     u32 d = A.nodeOf(x.disp);
                     f.data.push_back({selD.count(d) ? -1 : (int)k, d});
                 }
         for (size_t k = 0; k < n; k++)
             for (auto &x : f.blocks[k].code)
-                if (x.ref && x.op != Op::Lea && !A.image.exec(x.ref)) {
+                if (x.ref && x.op != Op::Lea && !A.image.exec(x.ref) && A.readsPointers(x)) {
                     u32 d = A.nodeOf(x.ref);
                     f.data.push_back({selD.count(d) ? -1 : (int)k, d});
                 }

@@ -90,6 +90,8 @@ void Analysis::run() {
                      x86() ? ZYDIS_STACK_WIDTH_32 : ZYDIS_STACK_WIDTH_64);
     readDirectories();
     buildPending();
+    if (x86() && !tangled)
+        fillGaps();
     if (tangled)
         return;
     cutDeadCalls();
@@ -108,10 +110,16 @@ void Analysis::run() {
 }
 
 void Analysis::buildPending() {
-    if (todo.empty() && !later.empty()) {
-        todo.insert(*later.begin());
-        later.erase(later.begin());
-    }
+    auto nextPointer = [&] {
+        while (todo.empty() && !later.empty() && !tangled) {
+            u32 p = *later.begin();
+            later.erase(later.begin());
+            // else a jump table leads there, or it is a function already, or data between the code
+            if (!read.count(p) && looksLikeCode(p))
+                todo.insert(p);
+        }
+    };
+    nextPointer();
     while (!todo.empty()) {
         u32 a = *todo.begin();
         todo.erase(todo.begin());
@@ -120,12 +128,58 @@ void Analysis::buildPending() {
             tangled = true;
             todo.clear();
         }
-        while (todo.empty() && !later.empty() && !tangled) {
-            u32 p = *later.begin();
-            later.erase(later.begin());
-            if (!read.count(p)) // else a jump table leads there, or it is a function already
-                todo.insert(p);
+        nextPointer();
+    }
+}
+
+// x86: does it read as instructions that a compiler writes, up to the end of a function or for a while?
+// Relocated constants have to lie inside of instructions. Tables of pointers do not pass.
+bool Analysis::looksLikeCode(u32 at) {
+    Ins x;
+    for (int n = 0; n < 64; n++, at += x.len) {
+        if (!decode(at, x) || neverCompiled(x))
+            return false;
+        for (u32 k = 0; k < x.len; k++)
+            if (relocs.count(at + k) && (!k || k + 4 > x.len || (!x.ref && !x.glob)))
+                return false;
+        if (x.op == Op::Ret || x.op == Op::Jmp || x.op == Op::JmpIndirect || x.op == Op::Stop)
+            return true;
+    }
+    return true;
+}
+
+// x86: functions that nothing refers to are in no table. Relocated constants outside of all known code show
+// where they are. They matter because they may write a variable that other code tests.
+void Analysis::fillGaps() {
+    vector<u32> constants;
+    for (u32 a : relocs)
+        if (u64 v; image.exec(a) && image.pointer(a, v) && !image.exec(u32(v - image.base)))
+            constants.push_back(a);
+    std::sort(constants.begin(), constants.end());
+    u32 known = 0; // everything before it is done
+    for (u32 a : constants) {
+        known = std::max(known, image.sec(a)->va);
+        while (!tangled && !(a < covered.size() && covered[a])) {
+            u32 p = std::min<u32>(a, covered.size());
+            while (p > known && !covered[p - 1])
+                p--;
+            // padding and jump tables between functions
+            for (u8 c = 0; p < a && image.rd(p, c);)
+                if (u64 v; relocs.count(p) && image.pointer(p, v) && image.exec(u32(v - image.base)))
+                    p += 4;
+                else if (c == 0xcc || c == 0x90 || !c)
+                    p++;
+                else
+                    break;
+            while (p < a && !looksLikeCode(p))
+                p = (p | 15) + 1;
+            known = p + 1;
+            if (p >= a)
+                break;
+            buildFunction(p);
+            buildPending();
         }
+        known = std::max(known, a);
     }
 }
 
@@ -230,6 +284,9 @@ void Analysis::findInitialisers() {
         const u32 step = image.step;
         const u64 none = x86() ? 0xffffffff : ~0ull;
         if (image.pointer(a - step, m) && m == none && !relocs.count(a - step) && [&] {
+                u64 first = 0;
+                if (x86() && image.pointer(a, first) && labels.count(u32(first - image.base)))
+                    return false;
                 u32 q = a;
                 while (relocs.count(q))
                     q += step;
@@ -268,9 +325,19 @@ void Analysis::collectGlobals() {
                         nodes.insert(x.ref);
                         addressed.insert(x.ref);
                     }
+    // x86: most relocated constants lie in instructions, and those have just been looked at
+    std::unordered_set<u32> seen;
+    if (x86())
+        for (auto &f : functions)
+            for (auto &b : f.blocks)
+                for (auto &x : b.code)
+                    if (x.ref || x.glob)
+                        for (u32 k = 1; k < x.len; k++)
+                            if (relocs.count(x.rva + k))
+                                seen.insert(x.rva + k);
     for (u32 a : relocs) {
         u64 v;
-        if (image.pointer(a, v) && v > image.base && v < image.base + image.size &&
+        if (!seen.count(a) && image.pointer(a, v) && v > image.base && v < image.base + image.size &&
             !image.exec(u32(v - image.base))) {
             nodes.insert(u32(v - image.base));
             addressed.insert(u32(v - image.base));
@@ -394,11 +461,11 @@ void Analysis::trackAll() {
                 for (auto &x : f.blocks[k].code) {
                     if (x.op == Op::Lea && x.glob && indexOf.count(x.disp) && image.exec(x.disp))
                         f.ptrs.push_back({(int)k, (u32)x.disp});
-                    if (x.glob && (x.op == Op::Lea || x.mr) && !image.exec(x.disp))
+                    if (x.glob && (x.op == Op::Lea || x.mr) && !image.exec(x.disp) && readsPointers(x))
                         f.data.push_back({(int)k, nodeOf(x.disp)});
-                    if (x.ref && x.op != Op::Lea && image.exec(x.ref) && indexOf.count(x.ref))
+                    if (x.ref && !x.table && x.op != Op::Lea && image.exec(x.ref) && indexOf.count(x.ref))
                         f.ptrs.push_back({(int)k, x.ref});
-                    if (x.ref && x.op != Op::Lea && !image.exec(x.ref))
+                    if (x.ref && x.op != Op::Lea && !image.exec(x.ref) && readsPointers(x))
                         f.data.push_back({(int)k, nodeOf(x.ref)});
                 }
         for (size_t k = 0; k < f.blocks.size(); k++)
@@ -415,6 +482,18 @@ void Analysis::trackAll() {
 bool Analysis::ownCpuCheck() {
     static const std::set<string> crt{"7b7c5846f24c1418", "735c62b803caa9d7", "56604bfbbd30269f",
                                       "ae9e6365d305772a", "b965094652e9f378", "25da571bc8dab4c1"};
+    // x86: the SSE2 test of Visual C++ 2008 and 2010
+    static const std::set<string> crt32{"2f92786373a2849a", "a89a84320d6f29d8"};
+    // x86: __isa_available_init comes in dozens of builds, and all of them look for the same Atom models
+    auto atoms = [](const Fn &f) {
+        bool mask = false, model = false;
+        for (auto &b : f.blocks)
+            for (auto &x : b.code) {
+                mask |= u32(x.iv) == 0x0fff3ff0;
+                model |= u32(x.iv) == 0x000106c0;
+            }
+        return mask && model;
+    };
     for (auto &f : functions)
         if (f.cpuid) {
             u64 h = 1469598103934665603ull;
@@ -423,7 +502,7 @@ bool Analysis::ownCpuCheck() {
                     h = (h ^ x.mn) * 1099511628211ull;
             char t[20];
             snprintf(t, 20, "%016llx", (unsigned long long)h);
-            if (!crt.count(t))
+            if (x86() ? !crt32.count(t) && !atoms(f) : !crt.count(t))
                 return true;
         }
     {

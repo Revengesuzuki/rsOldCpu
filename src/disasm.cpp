@@ -88,7 +88,7 @@ bool Analysis::decode(u32 r, Ins &o) {
                         o.glob = true;
                         o.disp = to;
                     } else
-                        o.ref = to; // table[index]
+                        o.ref = to, o.table = true; // table[index]
                 }
             }
             if (q.mem.type == ZYDIS_MEMOP_TYPE_MEM) {
@@ -103,7 +103,7 @@ bool Analysis::decode(u32 r, Ins &o) {
             u32 to = u32(i.raw.imm[k].value.u) - u32(image.base);
             if (i.raw.imm[k].size == 32 && !i.raw.imm[k].is_relative && to < image.size && image.sec(to) &&
                 (relocs.empty() || relocs.count(r + i.raw.imm[k].offset)))
-                o.ref = to;
+                o.ref = to, o.table = false;
         }
     if (i.cpu_flags) {
         if (i.cpu_flags->modified | i.cpu_flags->set_0 | i.cpu_flags->set_1 | i.cpu_flags->undefined)
@@ -239,6 +239,8 @@ void Analysis::readDirectories() {
             break;
         r += sz;
     }
+    if (x86())
+        findLabels();
     // pdata, chained entries go to the parent
     std::map<u32, u32> par;
     u32 n = x86() ? 0 : u32(std::min<u64>(image.dir[3][1], image.f.size()) / 12);
@@ -295,6 +297,32 @@ void Analysis::readDirectories() {
                 todo.insert(f);
             }
     }
+}
+
+// x86: JMP [table + index * 4] names its table. The entries up to the next address that code names are places
+// inside a function.
+void Analysis::findLabels() {
+    std::set<u32> named;
+    vector<u32> tables;
+    for (u32 a : relocs) {
+        u64 v;
+        if (!image.exec(a) || !image.pointer(a, v))
+            continue;
+        u32 t = u32(v - image.base);
+        named.insert(t);
+        const u8 *p = image.at(a - 3, 3);
+        if (p && p[0] == 0xff && p[1] == 0x24 && (p[2] & 0xc7) == 0x85)
+            tables.push_back(t);
+    }
+    for (u32 t : tables)
+        for (u32 a = t; relocs.count(a) && (a == t || !named.count(a)); a += 4) {
+            u64 v;
+            if (!image.pointer(a, v) || !image.exec(u32(v - image.base)))
+                break;
+            labels.insert(u32(v - image.base));
+        }
+    for (u32 t : labels)
+        dataPointers.erase(t);
 }
 
 int Analysis::pdataIndex(u32 r) {
@@ -367,7 +395,10 @@ void Analysis::buildFunction(u32 a) {
                 todo.insert(x.disp);
             if (x86()) {
                 read.insert(r);
-                if (x.ref && image.exec(x.ref))
+                if (covered.size() < r + x.len)
+                    covered.resize(r + x.len + covered.size() / 2);
+                std::fill_n(covered.begin() + r, x.len, true);
+                if (x.ref && !x.table && image.exec(x.ref) && !labels.count(x.ref))
                     later.insert(x.ref);
             }
             if (x.op == Op::Jcc || x.op == Op::Jmp) {
@@ -424,7 +455,14 @@ void Analysis::buildFunction(u32 a) {
                             T.push_back(t);
                         }
                     };
-                    if (x.ref) { // x86: JMP [table + index * 4]
+                    u32 table = x.ref;
+                    if (x86() && !x.mr && x.dst < 16) // MOV reg, [table + index * 4]; JMP reg
+                        for (auto &y : back)
+                            if (&y != &back[0] && (y.wr >> x.dst & 1)) {
+                                table = y.op == Op::Mov && y.table ? y.ref : 0;
+                                break;
+                            }
+                    if (table) { // x86: JMP [table + index * 4]
                         u32 limit = 2000;
                         for (auto &y : back)
                             if (y.cmp) {
@@ -433,7 +471,8 @@ void Analysis::buildFunction(u32 a) {
                             }
                         for (u32 k = 0; k < limit; k++) {
                             u64 v;
-                            if (!image.pointer(x.ref + k * 4, v) || !mine(u32(v - image.base)))
+                            if (!image.pointer(table + k * 4, v) || !mine(u32(v - image.base)) ||
+                                (!relocs.empty() && !relocs.count(table + k * 4)))
                                 break;
                             T.push_back(u32(v - image.base));
                         }
@@ -620,6 +659,42 @@ void Analysis::cutDeadCalls() {
     }
 }
 
+// x86: instructions that only appear where data is read as code
+bool Analysis::neverCompiled(const Ins &x) {
+    switch (x.mn) {
+    case ZYDIS_MNEMONIC_AAA:
+    case ZYDIS_MNEMONIC_AAD:
+    case ZYDIS_MNEMONIC_AAM:
+    case ZYDIS_MNEMONIC_AAS:
+    case ZYDIS_MNEMONIC_ARPL:
+    case ZYDIS_MNEMONIC_BOUND:
+    case ZYDIS_MNEMONIC_CLI:
+    case ZYDIS_MNEMONIC_CMC:
+    case ZYDIS_MNEMONIC_DAA:
+    case ZYDIS_MNEMONIC_DAS:
+    case ZYDIS_MNEMONIC_ENTER:
+    case ZYDIS_MNEMONIC_HLT:
+    case ZYDIS_MNEMONIC_IN:
+    case ZYDIS_MNEMONIC_INSB:
+    case ZYDIS_MNEMONIC_INSD:
+    case ZYDIS_MNEMONIC_INTO:
+    case ZYDIS_MNEMONIC_IRETD:
+    case ZYDIS_MNEMONIC_LDS:
+    case ZYDIS_MNEMONIC_LES:
+    case ZYDIS_MNEMONIC_LOOPE:
+    case ZYDIS_MNEMONIC_LOOPNE:
+    case ZYDIS_MNEMONIC_OUT:
+    case ZYDIS_MNEMONIC_OUTSB:
+    case ZYDIS_MNEMONIC_OUTSD:
+    case ZYDIS_MNEMONIC_SALC:
+    case ZYDIS_MNEMONIC_STI:
+    case ZYDIS_MNEMONIC_XLAT:
+        return true;
+    default: // or a far jump or call
+        return (x.op == Op::JmpIndirect || x.op == Op::CallIndirect) && !x.mr && x.dst > 15;
+    }
+}
+
 // Reading a jump table past its end can start in the middle of an instruction. Where two readings of the
 // same bytes disagree, newer instructions do not count.
 void Analysis::dropJunk() {
@@ -656,6 +731,9 @@ void Analysis::dropJunk() {
                 default:
                     break;
                 }
+            if (x86())
+                for (auto &x : b.code)
+                    junk |= neverCompiled(x);
             if (junk)
                 for (auto &x : b.code)
                     x.isa = NONE;

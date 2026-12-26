@@ -37,12 +37,13 @@ struct Ins {
     Isa isa = NONE;
     u8 len = 0, dst = 16, src = 16, mb = 16, mi = 16; // memory base and index
     bool mr = false, mw = false, wf = false, rf = false, glob = false,
-         imm = false; // reads/writes memory, flags
-    u32 cmp = 0;      // CMP or AND with a small constant: the constant plus one
-    u8 w = 0;         // operand width
-    i64 iv = 0;       // the constant
-    u16 mn = 0;       // Zydis mnemonic
-    u32 ref = 0;      // x86: address in this image that the instruction takes, as a constant or as a table
+         imm = false;   // reads/writes memory, flags
+    u32 cmp = 0;        // CMP or AND with a small constant: the constant plus one
+    u8 w = 0;           // operand width
+    i64 iv = 0;         // the constant
+    u16 mn = 0;         // Zydis mnemonic
+    u32 ref = 0;        // x86: address in this image that the instruction takes, as a constant or as a table
+    bool table = false; // REF is a table it reads with an index
 };
 
 struct Blk {
@@ -130,9 +131,11 @@ struct Analysis {
     std::unordered_set<u32>
         otherModules; // imports from modules that are not part of Windows or a language runtime
     vector<u32> roots;
-    std::set<u32> later;          // x86: possible function starts, used when nothing else has read that code
-    std::unordered_set<u32> read; // x86: instructions read so far
-    std::set<u32> cpuGlobals;     // globals that hold CPU information
+    std::set<u32> later; // x86: possible function starts, used when nothing else has read that code
+    std::unordered_set<u32> labels; // x86: targets of jump tables, which look like function pointers
+    std::unordered_set<u32> read;   // x86: instructions read so far
+    vector<bool> covered;           // x86: bytes that belong to an instruction read so far
+    std::set<u32> cpuGlobals;       // globals that hold CPU information
     vector<Write> globalWrites;
     std::map<u32, std::set<i64>> outPointers,
         argMemory;                           // CPU information behind pointers, by argument and offset
@@ -149,6 +152,7 @@ struct Analysis {
     static bool systemModule(string s);
     bool decode(u32 r, Ins &o);
     void readDirectories();
+    void findLabels();
     int pdataIndex(u32 r);
     bool isStart(u32 r);
     u32 owner(u32 r);
@@ -158,6 +162,7 @@ struct Analysis {
     u32 cleanup(const Blk &b, const Ins &x);
     void cutDeadCalls();
     void dropJunk();
+    bool neverCompiled(const Ins &x);
 
     // names.cpp
     static bool featImport(const string &name);
@@ -168,8 +173,10 @@ struct Analysis {
     static int argIndex(int reg);
     bool otherModuleThunk(u32 t);
     u32 nodeOf(i64 a);
+    bool readsPointers(const Ins &x);
     u32 liveArguments(Fn &f);
     int decided(Blk &b);
+    const Ins *loadedBefore(const Blk &b, int compare);
     bool zeroSwitch(Blk &b);
     bool isCpuGlobal(i64 a);
     int entry(Fn &f);
@@ -186,6 +193,8 @@ struct Analysis {
     void guards(Fn &f, vector<char> &test, int entry);
     void solve(Fn &f, vector<char> &test, int entry, vector<char> &out);
     void buildPending();
+    void fillGaps();
+    bool looksLikeCode(u32 at);
     bool overlapping();
     void noteRuntimePow();
     void findInitialisers();
