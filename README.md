@@ -4,7 +4,7 @@ Does your Windows release still start on the oldest processor you promise?
 
 A build can pick up newer CPU instructions without anyone deciding it: a compiler flag, a library update, a build machine that tunes for itself. The program then dies with "illegal instruction" on older machines and works on yours. rsOldCpu reads the finished `.exe` and `.dll` files, lists functions that need a newer processor, and says whether a CPU check stands in front of them. It never runs the files.
 
-Status: version 0.1.0, the first release. What comes next is in [PLAN.md](PLAN.md).
+Status: version 0.1.1. What comes next is in [PLAN.md](PLAN.md).
 
 ## Use
 
@@ -25,7 +25,7 @@ Addresses are relative to the start of the image, in hexadecimal.
 | Result | Meaning |
 |---|---|
 | no check found | The code needs a newer processor and nothing on the way asks for one. This is a problem. |
-| undecided | Not proven either way, with the reason. Look at it. |
+| undecided | Not proven either way, with the reason and up to two branches on the way that may be the check. Look at it. |
 | check found | A CPU test keeps it from running on an old processor. Listed with `--all`. |
 | no caller found | Nothing in the file calls it. Listed with `--all`. |
 
@@ -45,7 +45,7 @@ Addresses are relative to the start of the image, in hexadecimal.
 
 ## In GitHub Actions
 
-    - uses: Revengesuzuki/rsOldCpu@v0.1.0
+    - uses: Revengesuzuki/rsOldCpu@v0.1.1
       with:
         path: |
           build/Release
@@ -66,6 +66,7 @@ The step fails with the exit codes above, and the report is also on the summary 
 The rules were frozen and then measured on 1,459 packages that nobody had looked at before. They raised an alarm in 31 of them, and 2 of the 31 were wrong. With so few alarms the true share of wrong ones can be as high as 19%. The whole measurement, including two earlier rule sets that failed, is in [PLAN.md](PLAN.md).
 
 - A quarter of the files with newer instructions stay undecided.
+- The branches named for an undecided result are a place to start reading. In 25 results that were read, 8 named the real check.
 - It misses problems. "check found" was read for 30 files of an early sample, 28 were right and 2 could not be settled.
 - A check for the wrong feature, such as testing SSE4.1 and then using AVX, counts as a check.
 - AVX-512 is one group. Code for a later AVX-512 extension is not noticed when the oldest processor has any AVX-512.

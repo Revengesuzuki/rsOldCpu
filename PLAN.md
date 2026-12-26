@@ -1,6 +1,6 @@
 # rsOldCpu plan
 
-Written 25 December 2026, last updated 26 December. Status: the third rule set passed the accuracy target on the fourth set (2 of 31 packages wrong, limit 3), after two rule sets had missed it. The first version gives the same verdicts as the trial. It is released as 0.1.0, in the private repository.
+Written 25 December 2026, last updated 26 December. Status: the third rule set passed the accuracy target on the fourth set (2 of 31 packages wrong, limit 3), after two rule sets had missed it. The first version gives the same verdicts as the trial. The current release is 0.1.1, in the private repository.
 
 rsOldCpu answers one question about a Windows release: will this build still start on the oldest processor you promise? It lists newer CPU instructions per function, looks for a CPU check in front of them, and compares the result with the previous release.
 
@@ -305,6 +305,26 @@ No fifth set is measured. "Undecided" does not stop a build, and a wrong "check 
 
 The file that could not be measured has 37 MB and no unwind table. Function limits are then unknown, each function was read into the next ones, and the program used more than 7 GB. It now gives up when it has read one million instructions more than half the bytes of code passed so far. It reports such a file as "not checked" after about a second. The densest of the 2,197 files has 0.35 instructions per byte. The other 3,548 files give the same results as before, line by line. A test covers it.
 
+### Branches named for undecided results
+
+An undecided result now says which branch on the printed path may be the check. The rule is in [docs/rules.md](docs/rules.md). No result changes: on 842 files from public Python packages the report of 0.1.0 and the new one are the same, line by line, apart from the new lines.
+
+One undecided result with a path was taken at random from each of the 25 packages that had any (seed 7), and the named branches were read:
+
+| | Packages |
+|---|---|
+| The named branch is the check: a bit test on CPU flags, a stored level or a jump table over levels. 7 times the first one, once the second. | 8 |
+| A check exists elsewhere. Four of them carry the same crypto library, which picks a table of functions much earlier. | 7 |
+| "No branch on this path looks like a check", which is right, the check picks the pointer elsewhere | 1 |
+| No check known: POPCNT or SSE4.1 in ordinary library code | 7 |
+| Not settled | 2 |
+
+Up to 12 branches were printed for this reading. Those after the second never were the check, so the program stops at two.
+
+### Damaged export tables
+
+An export table that claims four billion entries kept the program busy for more than a minute. It now stops at the first entry that is not in the file. A list of imports that points at itself ends too. A test covers the exports. 800 changed copies of two test programs ran under the address and undefined behaviour sanitizers without a crash, each in less than 8 seconds.
+
 ## First version (by 10 January)
 
     rsoldcpu check app.exe plugin.dll --cpu nehalem
@@ -343,11 +363,9 @@ Known answers pass with MinGW-w64. With Clang at -O3 one of the thirteen answers
 
 The action was run on GitHub by the job of release 0.1.0 (36 seconds). It passed a clean program, failed on the test program with unchecked AVX2 code, and passed the same program again with `old` set. Not tried: use from another repository, which is only possible once this one is public or shares its actions, and Windows runners outside GitHub.
 
-Next, in this order:
+Release 0.1.1 has the fix for tangled files, the branches named for undecided results and the fix for damaged export tables. Its Windows build took 1 minute 39 seconds and all known answers pass with MSVC. `upload-artifact` v7 works there.
 
-1. Say more about undecided results without changing them: print the branch that decides whether the call is made, so that a reader knows where to look.
-2. 32-bit files. They need their own start-up code, argument passing, test programs and a blind measurement with the pass mark of the fourth set. If that is not finished by 20 January they stay "not checked".
-3. Release 0.1.1 with the fix for tangled files and point 1. Its Windows build is also the first run of `upload-artifact` v7.
+Next: 32-bit files. They need their own start-up code, argument passing, test programs and a blind measurement with the pass mark of the fourth set. If that is not finished by 20 January they stay "not checked".
 
 ## Dates
 
