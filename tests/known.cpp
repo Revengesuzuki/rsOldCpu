@@ -12,6 +12,8 @@ struct Want {
     const char *name;
     Result result;
     bool either = false; // "undecided" is fine as well
+    u32 branch = 0;      // the first possible check is in the function with this marker
+    u32 notIn = 0;       // none is in this one
 };
 
 int main(int argc, char **argv) {
@@ -22,10 +24,15 @@ int main(int argc, char **argv) {
     IsaSet has = findCpu("windows10")->has;
     vector<Want> want;
     if (asks)
-        want = {{1, "avx_direct", Result::NoCheck},     {2, "avx_checked", Result::CheckFound},
-                {3, "avx_table", Result::Undecided},    {4, "avx_pointer", Result::CheckFound},
-                {5, "avx_late", Result::NoCheck, true}, {6, "avx_switch", Result::CheckFound},
-                {7, "avx_bits", Result::CheckFound},    {10, "start value", Result::NoCheck}};
+        want = {{1, "avx_direct", Result::NoCheck},
+                {2, "avx_checked", Result::CheckFound},
+                {3, "avx_table", Result::Undecided, false, 0, 21},
+                {4, "avx_pointer", Result::CheckFound},
+                {5, "avx_late", Result::NoCheck, true},
+                {6, "avx_switch", Result::CheckFound},
+                {7, "avx_bits", Result::CheckFound},
+                {10, "start value", Result::NoCheck},
+                {11, "avx_mode", Result::Undecided, false, 20}};
     else
         want = {{1, "avx_direct", Result::NoCheck},
                 {3, "avx_table", Result::NoCheck},
@@ -40,6 +47,15 @@ int main(int argc, char **argv) {
         return 2;
     a.run();
     int bad = 0;
+    auto marked = [&](u32 rva, u32 id) {
+        auto it = a.indexOf.find(rva);
+        if (it != a.indexOf.end())
+            for (auto &b : a.functions[it->second].blocks)
+                for (auto &x : b.code)
+                    if (u32(x.iv) == 0x5afe0000u + id && x.mw)
+                        return true;
+        return false;
+    };
     for (auto &w : want) {
         bool found = false;
         for (auto &f : a.functions)
@@ -53,6 +69,14 @@ int main(int argc, char **argv) {
                                     !((weak || w.either) && d.result == Result::Undecided)) {
                                     printf("%s: want '%s', got '%s'\n", w.name, resultName(w.result),
                                            resultName(d.result));
+                                    bad = 1;
+                                }
+                                bool first = !d.maybe.empty() && marked(d.maybe[0].function, w.branch);
+                                bool wrong = false;
+                                for (auto &m : d.maybe)
+                                    wrong |= w.notIn && marked(m.function, w.notIn);
+                                if ((w.branch && !first) || wrong) {
+                                    printf("%s: the wrong branch is named\n", w.name);
                                     bad = 1;
                                 }
                             }

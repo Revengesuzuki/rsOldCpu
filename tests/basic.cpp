@@ -1,5 +1,6 @@
 // Tables, damaged input and the file headers
 #include "report.hpp"
+#include <chrono>
 #include <cstdio>
 #include <fstream>
 
@@ -83,6 +84,27 @@ int main() {
     std::ofstream("chain.exe", std::ios::binary).write((const char *)chain.data(), chain.size());
     FileReport r = checkFile("chain.exe", "x", 0);
     CHECK(r.verdict == Verdict::NotChecked && !r.why.empty());
+
+    // an export table that claims four billion entries
+    auto exports = pe(0x8664, 0x20b);
+    exports[0x46] = 1;
+    exports.resize(1536);
+    auto word = [&](size_t o, u32 v) { memcpy(&exports[o], &v, 4); };
+    word(0x58 + 108, 16);
+    word(0x58 + 112, 0x1000);
+    word(0x148 + 8, 512);
+    word(0x148 + 12, 0x1000);
+    word(0x148 + 16, 512);
+    word(0x148 + 20, 1024);
+    word(0x148 + 36, 0x60000020);
+    for (int k : {20, 24})
+        word(1024 + k, 0xffffffff);
+    for (int k : {28, 32, 36})
+        word(1024 + k, 0x1040);
+    std::ofstream("exports.exe", std::ios::binary).write((const char *)exports.data(), exports.size());
+    auto start = std::chrono::steady_clock::now();
+    CHECK(checkFile("exports.exe", "x", 0).verdict == Verdict::Nothing);
+    CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(5));
 
     if (!bad)
         puts("ok");
