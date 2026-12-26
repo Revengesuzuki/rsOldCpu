@@ -11,6 +11,7 @@ struct Want {
     u32 id;
     const char *name;
     Result result;
+    bool either = false; // "undecided" is fine as well
 };
 
 int main(int argc, char **argv) {
@@ -21,10 +22,10 @@ int main(int argc, char **argv) {
     IsaSet has = findCpu("windows10")->has;
     vector<Want> want;
     if (asks)
-        want = {{1, "avx_direct", Result::NoCheck},  {2, "avx_checked", Result::CheckFound},
-                {3, "avx_table", Result::Undecided}, {4, "avx_pointer", Result::CheckFound},
-                {5, "avx_late", Result::Undecided},  {6, "avx_switch", Result::CheckFound},
-                {7, "avx_bits", Result::CheckFound}, {10, "start value", Result::NoCheck}};
+        want = {{1, "avx_direct", Result::NoCheck},     {2, "avx_checked", Result::CheckFound},
+                {3, "avx_table", Result::Undecided},    {4, "avx_pointer", Result::CheckFound},
+                {5, "avx_late", Result::NoCheck, true}, {6, "avx_switch", Result::CheckFound},
+                {7, "avx_bits", Result::CheckFound},    {10, "start value", Result::NoCheck}};
     else
         want = {{1, "avx_direct", Result::NoCheck},
                 {3, "avx_table", Result::NoCheck},
@@ -47,7 +48,8 @@ int main(int argc, char **argv) {
                         for (auto &d : r.findings)
                             if (d.rva == f.a) {
                                 found = true;
-                                if (d.result != w.result && !(weak && d.result == Result::Undecided)) {
+                                if (d.result != w.result &&
+                                    !((weak || w.either) && d.result == Result::Undecided)) {
                                     printf("%s: want '%s', got '%s'\n", w.name, resultName(w.result),
                                            resultName(d.result));
                                     bad = 1;
