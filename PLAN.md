@@ -33,7 +33,7 @@ The first round used 489 files. It left 64 files undecided and 14 with unchecked
 | Every use behind a check | 76 | 128 | 111 |
 | No caller found | 24 | 2 | 2 |
 
-All three columns were measured with the same program and the same alarm rule: only start-up paths and files that never ask about the CPU raise an alarm. The code is in [trial](trial/README.md).
+All three columns were measured with the same program and the same alarm rule: only start-up paths and files that never ask about the CPU raise an alarm. The code was in `trial/`, which is deleted from main now. Its last state is in commit a9ede41.
 
 The later sections call this the first rule set. A second rule set replaced it on the evening of 25 December, see below.
 
@@ -251,7 +251,7 @@ The small test program with known answers now gives the expected result for all 
 
 1. Read x64 PE files. Report 32-bit, ARM64 and .NET-only files as "not checked".
 2. Take function limits from `.pdata`, exports and call targets, so no PDB is needed. Print how much code was decoded.
-3. Give each function one result: `no check found`, `check found`, `undecided`, `no caller found`. The alarm rules are those in [trial/README.md](trial/README.md).
+3. Give each function one result: `no check found`, `check found`, `undecided`, `no caller found`. The alarm rules are those in [docs/rules.md](docs/rules.md).
    Modules named after a CPU level can be allowed by name, because their loader does the check.
 4. Attach evidence: address, instruction, instruction set, call path from start-up, and the check that was found.
 5. Know real processors, AMD included, and x86-64-v1 to v4.
@@ -273,11 +273,14 @@ Small decisions:
 - Files named after a CPU level are mentioned and do not fail, unless `--strict` is given.
 - Skipped files do not change the exit code. A damaged file gives 2.
 - Precompiled .NET code (ReadyToRun) is not checked, because the .NET runtime looks at the processor before it uses that code.
-- One of the two wrong alarms of the fourth set is a known-answer case now, with the wrong answer written down as known. The other one is still missing.
+- Both wrong alarms of the fourth set are known-answer cases now, with the wrong answer written down as known. The test programs rebuild their causes: a table that nothing reads, and a table picked by an option that nothing sets.
+- The action downloads `rsoldcpu.exe` from the release with the same version and stops if its SHA-256 is not the one in `action.yml`. It runs on Windows runners only, because only a Windows program is released.
+- The program is built once, in the Windows job. The release job attaches that file and does not build a second one, so the released file is the tested one. It stops when the sources have changed since that build.
+- The hash has to be in `action.yml` before the release exists. So the order is: Windows job, copy the hash it prints, commit, publish the release. The release job then runs the action on test programs with known answers.
 
-Known answers pass with MinGW-w64. With Clang at -O3 one of the twelve answers is weaker, "undecided" for a switch that is only set behind a check. With MSVC all of them pass too, in the Windows job that is started by hand (1 minute 42 seconds). There the program also checks itself and raises no alarm. Damaged input: 1,500 changed copies of one program under the address and undefined behaviour sanitizers, no crash and no hang. That run found an endless loop on damaged section sizes, now fixed. After the fix the comparison with the trial was repeated on the extension batch only (1,925 files), again without a difference.
+Known answers pass with MinGW-w64. With Clang at -O3 one of the thirteen answers is weaker, "undecided" for a switch that is only set behind a check. With MSVC all of them pass too, in the Windows job that is started by hand (1 minute 42 seconds). There the program also checks itself and raises no alarm. Damaged input: 1,500 changed copies of one program under the address and undefined behaviour sanitizers, no crash and no hang. That run found an endless loop on damaged section sizes, now fixed. After the fix the comparison with the trial was repeated on the extension batch only (1,925 files), again without a difference.
 
-Next: the GitHub Action that runs the released program, then the second wrong alarm as a test. `trial/` goes away after that.
+Point 9, the action, is written. Its script was tried on Linux with a stand-in for the download. The job of release 0.1.0 runs it on GitHub for the first time.
 
 ## Dates
 

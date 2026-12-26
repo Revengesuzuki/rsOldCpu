@@ -1,0 +1,51 @@
+name: rsOldCpu
+description: Fails when a Windows build needs a newer processor than the oldest one you support
+inputs:
+  path:
+    description: Files or folders to check, one per line
+    required: true
+  cpu:
+    description: The oldest processor you support, a name from "rsoldcpu cpus"
+    default: windows10
+  old:
+    description: File or folder of the previous release. Only what it did not have counts as a problem.
+    default: ""
+  strict:
+    description: '"true" also counts files named after a processor'
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        VERSION: v0.1.0
+        SHA256: "4e8c31fc28b9b94c09826c0294d9dfc42abe4456726c31e1aceaba5e48db31c0"
+        GH_TOKEN: ${{ github.token }}
+        INPUT_PATH: ${{ inputs.path }}
+        INPUT_CPU: ${{ inputs.cpu }}
+        INPUT_OLD: ${{ inputs.old }}
+        INPUT_STRICT: ${{ inputs.strict }}
+      run: |
+        set +e
+        fail() { echo "::error::rsOldCpu: $1"; exit 2; }
+        [ "$RUNNER_OS" = Windows ] || fail "this action needs a Windows runner"
+        args=(--cpu "$INPUT_CPU")
+        [ -n "$INPUT_OLD" ] && args+=(--old "$INPUT_OLD")
+        [ "$INPUT_STRICT" = true ] && args+=(--strict)
+        while IFS= read -r p; do
+          p="${p%$'\r'}"
+          [ -n "$p" ] && args+=("$p")
+        done <<< "$INPUT_PATH"
+
+        dir="$RUNNER_TEMP/rsoldcpu-$VERSION"
+        exe="$dir/rsoldcpu.exe"
+        [ -f "$exe" ] ||
+          gh release download "$VERSION" --repo Revengesuzuki/rsOldCpu --pattern rsoldcpu.exe --dir "$dir" ||
+          fail "the download failed"
+        [ "$(sha256sum < "$exe" | cut -d ' ' -f 1)" = "$SHA256" ] || fail "the downloaded file has the wrong hash"
+        chmod +x "$exe"
+
+        "$exe" check "${args[@]}" 2>&1 | tee "$dir/report.txt"
+        code=${PIPESTATUS[0]}
+        { echo '### rsOldCpu'; echo '```'; head -c 500000 "$dir/report.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+        exit "$code"

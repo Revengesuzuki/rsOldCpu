@@ -4,7 +4,7 @@ Does your Windows release still start on the oldest processor you promise?
 
 A build can pick up newer CPU instructions without anyone deciding it: a compiler flag, a library update, a build machine that tunes for itself. The program then dies with "illegal instruction" on older machines and works on yours. rsOldCpu reads the finished `.exe` and `.dll` files, lists functions that need a newer processor, and says whether a CPU check stands in front of them. It never runs the files.
 
-Status: version 0.1.0 in development. See [PLAN.md](PLAN.md).
+Status: version 0.1.0, the first release. What comes next is in [PLAN.md](PLAN.md).
 
 ## Use
 
@@ -42,6 +42,24 @@ Addresses are relative to the start of the image, in hexadecimal.
 | 0 | No problem found. Undecided and unchecked files are printed and do not change the code, so read the summary. |
 | 1 | At least one problem |
 | 2 | Wrong use, a damaged file, or nothing that could be checked |
+
+## In GitHub Actions
+
+    - uses: Revengesuzuki/rsOldCpu@v0.1.0
+      with:
+        path: |
+          build/Release
+          plugins/codec.dll
+        cpu: nehalem
+
+The step fails with the exit codes above, and the report is also on the summary page of the run. It downloads the released program and checks its SHA-256 first. It needs a Windows runner.
+
+| Input | Meaning |
+|---|---|
+| `path` | Files or folders, one per line |
+| `cpu` | As `--cpu`, default `windows10` |
+| `old` | As `--old`. Your workflow has to fetch the previous release first. |
+| `strict` | `true` for `--strict` |
 
 ## How far to trust it
 
