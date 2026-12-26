@@ -1,6 +1,6 @@
 # rsOldCpu plan
 
-Written 25 December 2026, last updated 26 December. Status: the third rule set passed the accuracy target on the fourth set (2 of 31 packages wrong, limit 3), after two rule sets had missed it. The first version gives the same verdicts as the trial. The current release is 0.1.1, in the private repository.
+Written 25 December 2026, last updated 27 December. Status: the third rule set passed the accuracy target on the fourth set (2 of 31 packages wrong, limit 3), after two rule sets had missed it. The first version gives the same verdicts as the trial. The current release is 0.1.1, in the private repository.
 
 rsOldCpu answers one question about a Windows release: will this build still start on the oldest processor you promise? It lists newer CPU instructions per function, looks for a CPU check in front of them, and compares the result with the previous release.
 
@@ -343,22 +343,55 @@ Written on 26 December 2026. Until this mark is met, 32-bit files stay "not chec
 
 The default oldest processor stays `windows10`. 32-bit Windows 10 itself asks only for SSE2, so an SSE3 instruction in a 32-bit program is not reported unless a processor without it is named, such as `x86-64`.
 
-### State on 26 December
+### State on 27 December
 
-The program reads 32-bit files when `--x86` is given. Without it they are "not checked" as before. The rules are those for 64-bit files. What differs:
+The program reads 32-bit files when `--x86` is given. Without it they are "not checked" as before. The rules are those for 64-bit files and rules 19 to 27. What differs:
 
 - Function starts come from the entry point, exports and call targets. A pointer into code counts as a start only if nothing else has read that code, because jump tables look the same.
 - A constant that is an address in the file counts like LEA on x64. With a relocation table only relocated constants count.
 - Arguments are ECX and the first three stack slots. Values pushed for a call are followed until the call. The program looks at the RET of the called function to know who cleans up the stack. For other modules it goes by the ADD ESP behind the call.
 - A pointer check looks like a check of a small number, since both have 32 bits. Such code is undecided more often than on x64.
 
-All known answers pass with MinGW-w64 and Clang as 32-bit programs, 14 answers with each. 750 damaged 32-bit copies ran under the sanitizers without a crash. On the 842 files from Python packages the 64-bit report is the same as that of 0.1.1, line by line. No real 32-bit program has been read yet.
+All known answers pass with MinGW-w64, Clang and Visual C++ as 32-bit programs, 14 answers with each. The Windows job builds the test programs as x64 and as 32-bit programs (about 3 minutes). Visual C++ makes no AVX code of one of the old test loops in a 32-bit program, so two loops use another operation now. 600 damaged 32-bit copies ran under the sanitizers without a crash, the slowest took 10 seconds. On 1,295 x64 files from Python packages the report is the same as that of 0.1.1, line by line.
 
-Next for 32-bit files:
+### Practice sets
 
-1. Known answers with MSVC: a second build with `-A Win32` in the Windows job. The start-up code of its runtime runs CPUID and needs a fingerprint in `ownCpuCheck`, otherwise every file asks about the CPU.
-2. Practice sets. Read the alarms and the undecided files, correct the rules, write them into docs/rules.md.
-3. Freeze, write down the hashes, measure the blind set.
+The packages come from PyPI (the 15,000 most downloaded projects and 60,000 others, only those with a `win32` wheel), npm, NuGet (packages with a DLL or EXE in a 32-bit folder), the `win-32` channels of conda and the 32-bit part of MSYS2. They were put in random order with fixed seeds and split into a practice and a blind part before any was opened. Packages with nearly the same name are in the same part.
+
+One file of every package with an alarm was read, the rules were corrected, then the next set was opened.
+
+| Practice set | Packages opened | With 32-bit files | With an alarm | Wrong |
+|---|---|---|---|---|
+| 1 | 450 | 320 | 3 | 2 |
+| 2 | 850 | 604 | 10 | 5 |
+| 3 | 1,237 | 916 | 23 | 5 |
+| 4 | 900 | 520 | 2 | 2 |
+| 5 | 974 | 530 | 6 | 1 |
+| 6 | 1,500 | 865 | 6 | 0 |
+
+| Cause | Packages | Rule |
+|---|---|---|
+| Function pointers between -1 and 0 were taken for a constructor list of MinGW | 5 | 21, 26 |
+| The check is a compare with a switch that nothing sets, loaded into a register first | 2 | 20, 23, 24 |
+| Code without optimization keeps the answer of the check in a local variable | 3 | 27 |
+| A table of floats or a single pointer lies in front of a table that nothing reads | 2 | 22 |
+| A jump table was read as code | 1 | 20, 21 |
+| A crypto library was linked without the function that sets its CPU flags | 1 | 25 |
+| A hash module keeps its answer in an object, and in a 32-bit program that answer is always no | 1 | none |
+
+The rules are 19 to 27 in [docs/rules.md](docs/rules.md). With the last ones no right alarm of the sets 2 to 5 is lost. In set 3 15% of the files with newer instructions are undecided.
+
+### Blind set: frozen before it was downloaded
+
+Frozen on 27 December 2026, 01:00 (UTC+3). The pass mark is the one above.
+
+- SHA-256 of all files in `src/`, concatenated in alphabetical order: `3d31ddb80231f9b041370c3d44c97e27be9d11666371a62fcb17b3d9e080e192`.
+- First list: 3,650 packages, SHA-256 `9abc8419a4932cc2af274972dbe50063db71b5f0eedcff32373428cc5aa92f71`. It is the blind part from which no practice set was drawn.
+- Second list: 3,726 packages, SHA-256 `f2bd86ce8e3273e5407a8eded858dda9b322be747b1c511c941960d1f09a0125`. Used only when the first one is empty. Practice set 6 is the beginning of the same list.
+- Archives go up to 80 MB and files up to 60 MB, as in the practice sets. A file gets 5 minutes and 9 GB.
+- The lists are measured in batches of 600 packages. Only the number of packages with an alarm is looked at until it reaches 30. The batch that reaches it is the last one, and every package with an alarm in all batches is read.
+- Up to three alarm files of a package are read, picked at random with seed 4.
+- If the set passes, 32-bit files are checked in the next release without `--x86`. If it fails, they stay "not checked", the result is written here, and there is no second blind set before 20 January.
 
 ## First version (by 10 January)
 
