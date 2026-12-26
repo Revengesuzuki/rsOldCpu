@@ -16,6 +16,7 @@ struct Walk {
     std::set<u32> sel, selD; // functions and tables picked with a CPU value
     u8 real = 1 | 32;        // colours that carry CPU information here
     u8 rc = 0;               // colours of the return value
+    bool unset = false;      // x86: the flags come from high bits of a word that nothing sets
     bool fgn = false;        // tests a value of another module
     int k = 0;               // the current block, the state in it, last round
     State s;
@@ -29,6 +30,7 @@ struct Walk {
     void write(const Ins &x, bool ha, Val a, Val sv, u8 c);
     void select(const Ins &x, bool ha, Val a, u8 c);
     void branch();
+    void flagWord(const Ins &x, bool ha, Val a);
     bool address(const Ins &x, Val &o);
     void pickTable(i64 v);
     void refer(Val v);
@@ -262,6 +264,14 @@ bool Analysis::isCpuGlobal(i64 a) {
         if (cpuGlobals.count(u32(a - k)))
             return true;
     return false;
+}
+
+// x86: a variable that starts as 0 and is never written by its address
+bool Analysis::unsetWord(i64 a) {
+    u32 v = 0;
+    image.rd(u32(a), v);
+    return x86() && !v && !image.exec(u32(a)) && !written.count(u32(a)) && !relocs.count(u32(a)) &&
+           !isCpuGlobal(a);
 }
 
 // entry block's start may have preds; blocks are in address order so find it
@@ -671,9 +681,37 @@ void Walk::write(const Ins &x, bool ha, Val a, Val sv, u8 c) {
             ((f.cpuid && f.blocks.size() < 400) ||
              (f.cpuidTest && b.guard && x.imm && f.blocks.size() <= 12)))
             store(a, 1);
+        // x86 without optimization: the answer waits as 0 or 1 in a local variable
+        if (A.x86() && a.k == 2 && f.cpuidTest && b.guard && x.imm && x.op == Op::Mov &&
+            f.blocks.size() <= 12)
+            store(a, 1);
     } else if (fin && (w & 1) && x.mb < 16) {
         A.heapStores.insert(f.a);
     }
+}
+
+// x86: crypto libraries test bits of a word that a set-up function fills. Without that function the word
+// stays 0 and the faster code never runs, so such a test is as good as a check.
+void Walk::flagWord(const Ins &x, bool ha, Val a) {
+    auto word = [&](int q) { return q < 16 && s.r[q].k == 5; };
+    bool high = x.imm && u32(x.iv) >= 0x10000, set = false;
+    switch (x.mn) {
+    case ZYDIS_MNEMONIC_TEST:
+    case ZYDIS_MNEMONIC_AND:
+    case ZYDIS_MNEMONIC_CMP:
+        if (x.mr)
+            set = high && ha && a.k == 1 && x.w == 32 && !x.mw && A.unsetWord(a.v);
+        else if (word(x.dst))
+            set = high || s.r[x.dst].v;
+        break;
+    case ZYDIS_MNEMONIC_BT:
+        set = x.imm && x.iv >= 16 && (x.mr ? ha && a.k == 1 && A.unsetWord(a.v) : word(x.dst));
+        break;
+    default:
+        break;
+    }
+    if (x.wf)
+        unset = set;
 }
 
 void Walk::instruction(const Ins &x) {
@@ -706,6 +744,8 @@ void Walk::instruction(const Ins &x) {
         if (x.rf)
             c |= s.fc;
     }
+    if (A.x86())
+        flagWord(x, ha, a);
     if (x.ref && !x.table && x.op != Op::Lea)
         refer({1, x.ref});
     switch (x.op) {
@@ -802,6 +842,15 @@ void Walk::instruction(const Ins &x) {
     }
     if (x.op == Op::Mov && x.mr && ha && !sv.k && a.k == 1 && A.relocs.count(u32(a.v)))
         sv = {4, a.v};
+    if (x.op == Op::Mov && x.mr && ha && !sv.k && a.k == 1 && x.w == 32 && A.unsetWord(a.v))
+        sv = {5, 0};
+    if (A.x86() && !x.mw && x.dst < 16 && s.r[x.dst].k == 5 &&
+        (x.mn == ZYDIS_MNEMONIC_AND || x.mn == ZYDIS_MNEMONIC_OR)) {
+        if (x.imm)
+            sv = {5, s.r[x.dst].v | (x.mn == ZYDIS_MNEMONIC_AND && u32(x.iv) >= 0x10000)};
+        else if (!x.mr && x.src < 16 && s.r[x.src].k == 5)
+            sv = {5, s.r[x.dst].v | s.r[x.src].v};
+    }
     if (x.mr && x.mb < 16 && x.mi < 16 && (s.c[x.mi] & real) && s.r[x.mb].k == 1)
         pickTable(s.r[x.mb].v + x.disp);
     if (x.mr && x.ref && x.mi < 16 && (s.c[x.mi] & real))
@@ -826,7 +875,7 @@ void Walk::instruction(const Ins &x) {
     if (f.cpuid && f.blocks.size() < 400 && b.guard && x.imm && !x.mw && x.dst < 16 && x.dst != 4 && flow &&
         (x.wr >> x.dst & 1))
         s.c[x.dst] |= 1; // features |= bit behind a CPUID test
-    if (x.op == Op::Mov && x.dst < 16 && !x.mw)
+    if ((x.op == Op::Mov || sv.k == 5) && x.dst < 16 && !x.mw)
         s.r[x.dst] = sv;
     if (x.wf)
         s.fc = c;
@@ -839,7 +888,7 @@ void Walk::branch() {
     if (l.op == Op::Jcc) {
         tb0[k] = (s.fc & 1) != 0;
         // an unwritten switch whose address may be known elsewhere can be anything, like a check
-        tb[k] = (s.fc & real) || A.decided(b) >= 0 || (A.alias && A.zeroSwitch(b));
+        tb[k] = (s.fc & real) || unset || A.decided(b) >= 0 || (A.alias && A.zeroSwitch(b));
         f.tests |= (s.fc & real) != 0;
         // bits of a value that another module returned may be its CPU flags
         if (s.fc & 128)
@@ -873,6 +922,7 @@ State Walk::block(int block, State state, bool last) {
     k = block;
     s = state;
     fin = last;
+    unset = false;
     for (auto &x : f.blocks[k].code)
         instruction(x);
     branch();

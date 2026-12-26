@@ -77,6 +77,7 @@ struct Fn {
 };
 
 // What is known about a register: 0 nothing, 1 global or code address, 2 stack, 3 argument, 4 loaded pointer
+// x86: 5 a word of flags that starts as 0 and that no code writes; V is 1 when only high bits are left of it
 struct Val {
     u8 k = 0;
     i64 v = 0;
@@ -179,6 +180,7 @@ struct Analysis {
     const Ins *loadedBefore(const Blk &b, int compare);
     bool zeroSwitch(Blk &b);
     bool isCpuGlobal(i64 a);
+    bool unsetWord(i64 a);
     int entry(Fn &f);
     void track(Fn &f, bool record);
     bool pure(Fn &f);

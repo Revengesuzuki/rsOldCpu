@@ -279,13 +279,19 @@ void Analysis::findInitialisers() {
                         dataPointers.insert(u32(v - image.base));
                     }
                 }
+    // x86: -1 and 0 around function pointers are common, so the start-up code has to call through the list
+    std::unordered_set<u32> called;
+    for (auto &f : functions)
+        for (auto &b : f.blocks)
+            for (auto &x : b.code)
+                if (x.table && x.op == Op::CallIndirect)
+                    called.insert(x.ref);
     for (u32 a : relocs) {
         u64 m, v;
         const u32 step = image.step;
         const u64 none = x86() ? 0xffffffff : ~0ull;
         if (image.pointer(a - step, m) && m == none && !relocs.count(a - step) && [&] {
-                u64 first = 0;
-                if (x86() && image.pointer(a, first) && labels.count(u32(first - image.base)))
+                if (x86() && !called.count(a - step))
                     return false;
                 u32 q = a;
                 while (relocs.count(q))
@@ -343,6 +349,15 @@ void Analysis::collectGlobals() {
             addressed.insert(u32(v - image.base));
         }
     }
+    // x86: code that reads one pointer does not reach the pointers behind it
+    if (x86())
+        for (auto &f : functions)
+            for (auto &b : f.blocks)
+                for (auto &x : b.code)
+                    if (x.glob && x.mr && relocs.count(u32(x.disp)) && !addressed.count(u32(x.disp)) &&
+                        (x.mn == ZYDIS_MNEMONIC_MOV || x.mn == ZYDIS_MNEMONIC_PUSH ||
+                         x.mn == ZYDIS_MNEMONIC_CALL || x.mn == ZYDIS_MNEMONIC_JMP))
+                        nodes.insert(u32(x.disp) + 4);
     for (u32 a : relocs)
         if (!image.exec(a))
             slots[nodeOf(a)].push_back(a);
@@ -374,6 +389,8 @@ bool Analysis::needsTracking(Fn &f) {
         if (decided(b) >= 0 || alias)
             return true;
         for (auto &x : b.code) {
+            if (x86() && x.imm && x.mn == ZYDIS_MNEMONIC_TEST && u32(x.iv) >= 0x10000)
+                return true;
             if (x.ref) {
                 auto g = cpuGlobals.lower_bound(x.ref);
                 if (g != cpuGlobals.end() && *g < x.ref + 128)
