@@ -40,7 +40,8 @@ static NOINLINE void fill(int *d, int c) {
     for (int i = 0; i < 64; i++)
         d[i] = i * c;
 }
-int main(int c, char **) {
+// Not main itself: the Microsoft runtime has branches in front of main, so only calls from here on count as free
+static NOINLINE int work(int c) {
     int d[64];
     fill(d, c);
     int r = 0;
@@ -62,5 +63,8 @@ int main(int c, char **) {
         r += avx_direct(d, 64);
     if (c > 2)
         r += late(d, 64);
-    printf("%d\n", r);
+    return r;
+}
+int main(int c, char **) {
+    printf("%d\n", work(c));
 }
