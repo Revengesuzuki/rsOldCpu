@@ -260,6 +260,51 @@ Written on 26 December 2026, 16:57 (UTC+3). In the fourth set 25% of the files w
 - If one of the three fails, the rules stay as they are and the reason is written here. The decision is made by 5 January.
 - A fifth set would have the pass mark of the fourth, at least 30 packages with an alarm and at most 3 of them wrong, and its undecided share would have to be below 25%.
 
+### Result: the rules stay as they are
+
+Measured on 26 December 2026 with 0.1.0. All 420 archives could be read.
+
+| | |
+|---|---|
+| Windows files | 3,549, of which 2,197 x64 files were checked |
+| Contain newer instructions | 593 |
+| Every use behind a check | 456 |
+| Undecided | 109 files (18%) in 74 packages |
+| Alarms | 27 files in 12 packages, not read |
+| No caller found | 1 |
+| Not measured | 1, see "Tangled files" below |
+
+By weight, 79% of the undecided packages have one reason only: "reached through a pointer, which a check may have set". The causes in the 40 packages that were read:
+
+| Cause | Packages |
+|---|---|
+| Checked. The answer is kept as a small number or a flag in an object, and a later call reads it there. Mostly checksum code in Rust programs. | 13 |
+| Checked. Go: a string search never gets longer input on CPUs without AVX2 (5), a flag that is set in another function (2) | 7 |
+| Checked. A function picks a table of methods or function pointers | 6 |
+| Checked. CPU bits get lost in a global, an argument or another module | 5 |
+| The program says that it stops on old CPUs | 1 |
+| Not checked in the file: POPCNT in ordinary library code (4), one file built for AVX as a whole (1) | 5 |
+| Not settled | 3 |
+
+Four changes were tried outside the program:
+
+| Change | Settles, by weight |
+|---|---|
+| Count a use as checked when every way to it, up to three calls back, passes a branch on a small number from an object or a jump table | 32% |
+| Recognise known library functions by their instructions. Found in one half of the packages, tried on the other. | 11% |
+| Count a use as checked when at least half of the calls to it are behind a check | 11% |
+| The first change without jump tables of more than 16 entries and without plain tests for zero | 23% |
+
+Only the first one is large enough. It settles files in 25 packages. All 25 were read, 24 are right, 96%. The wrong one is a POPCNT without a check behind a switch over 124 cases. No alarm could get lost, because the change only touches undecided results. So all three conditions are met.
+
+It is still not adopted. The conditions had a hole: nearly all undecided code is checked, so a change that calls everything checked would be right most of the time as well. A counter-test was added after the reading. It applies the same change to ordinary functions without newer instructions in the same files, and 49% of them pass. The branch it looks for is nearly as common in front of unchecked code, so the change says little about the code behind it and could hide a good part of the real problems. In the sample it hides 1 of the 5. The strict form passes 31% of ordinary functions, and with 18 packages it is too small for the second condition.
+
+No fifth set is measured. "Undecided" does not stop a build, and a wrong "check found" would hide the one result in eight that is a real problem. A later attempt has to pass the counter-test too: at most 5% of ordinary functions.
+
+### Tangled files
+
+The file that could not be measured has 37 MB and no unwind table. Function limits are then unknown, each function was read into the next ones, and the program used more than 7 GB. It now gives up when it has read one million instructions more than half the bytes of code passed so far. It reports such a file as "not checked" after about a second. The densest of the 2,197 files has 0.35 instructions per byte. The other 3,548 files give the same results as before, line by line. A test covers it.
+
 ## First version (by 10 January)
 
     rsoldcpu check app.exe plugin.dll --cpu nehalem
@@ -300,9 +345,9 @@ The action was run on GitHub by the job of release 0.1.0 (36 seconds). It passed
 
 Next, in this order:
 
-1. Sort undecided files by cause, on a development set. The lists of the measured packages are not in this repository, so a new set has to be drawn from the same four sources. What it contains can never be part of a blind set.
-2. Decide by 5 January whether one change to the rules is worth a fifth blind set. Without such a set the rules stay as they are, and 0.1.0 only gets bug fixes.
-3. 32-bit files only if that is settled by 10 January. They need their own start-up code, argument passing and measurement.
+1. Say more about undecided results without changing them: print the branch that decides whether the call is made, so that a reader knows where to look.
+2. 32-bit files. They need their own start-up code, argument passing, test programs and a blind measurement with the pass mark of the fourth set. If that is not finished by 20 January they stay "not checked".
+3. Release 0.1.1 with the fix for tangled files and point 1. Its Windows build is also the first run of `upload-artifact` v7.
 
 ## Dates
 

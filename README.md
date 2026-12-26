@@ -71,7 +71,7 @@ The rules were frozen and then measured on 1,459 packages that nobody had looked
 - AVX-512 is one group. Code for a later AVX-512 extension is not noticed when the oldest processor has any AVX-512.
 - RDRAND, RDSEED, VAES, VPCLMULQDQ, GFNI and AVX-VNNI are only mentioned.
 - Pentium and Celeron models often lack AVX although their family has it. Choose `nehalem` or `westmere` for those.
-- 32-bit, ARM64 and .NET files are reported as not checked.
+- 32-bit, ARM64 and .NET files are reported as not checked. So are a few large files without an unwind table, whose functions cannot be told apart.
 
 The rules are described in [docs/rules.md](docs/rules.md).
 
