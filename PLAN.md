@@ -239,6 +239,7 @@ The small test program with known answers now gives the expected result for all 
 
 ### Other known gaps
 
+- On x64 the first and the fourth argument of a call never carry CPU information into the called function, because two bit masks in `Walk::pass` count differently. Found on 26 December. Correcting it changes the rules and needs a new measurement, so it stays.
 - In a file that asks about the CPU and is built with MSVC, code called directly from `main` is undecided. The runtime has branches of its own in front of `main`, and rule 13 wants two free call steps.
 - A loop that ends with a compare for equality looks like a possible feature test. In a file that asks about the CPU, code behind such a loop in the same function is undecided instead of an alarm. The test programs built with MSVC and Clang showed it. Changing the rule needs a new measurement, so it stays for now.
 - A check for the wrong feature, such as testing SSE4.1 and then using AVX, still counts as a check.
@@ -342,6 +343,23 @@ Written on 26 December 2026. Until this mark is met, 32-bit files stay "not chec
 
 The default oldest processor stays `windows10`. 32-bit Windows 10 itself asks only for SSE2, so an SSE3 instruction in a 32-bit program is not reported unless a processor without it is named, such as `x86-64`.
 
+### State on 26 December
+
+The program reads 32-bit files when `--x86` is given. Without it they are "not checked" as before. The rules are those for 64-bit files. What differs:
+
+- Function starts come from the entry point, exports and call targets. A pointer into code counts as a start only if nothing else has read that code, because jump tables look the same.
+- A constant that is an address in the file counts like LEA on x64. With a relocation table only relocated constants count.
+- Arguments are ECX and the first three stack slots. Values pushed for a call are followed until the call. The program looks at the RET of the called function to know who cleans up the stack. For other modules it goes by the ADD ESP behind the call.
+- A pointer check looks like a check of a small number, since both have 32 bits. Such code is undecided more often than on x64.
+
+All known answers pass with MinGW-w64 and Clang as 32-bit programs, 14 answers with each. 750 damaged 32-bit copies ran under the sanitizers without a crash. On the 842 files from Python packages the 64-bit report is the same as that of 0.1.1, line by line. No real 32-bit program has been read yet.
+
+Next for 32-bit files:
+
+1. Known answers with MSVC: a second build with `-A Win32` in the Windows job. The start-up code of its runtime runs CPUID and needs a fingerprint in `ownCpuCheck`, otherwise every file asks about the CPU.
+2. Practice sets. Read the alarms and the undecided files, correct the rules, write them into docs/rules.md.
+3. Freeze, write down the hashes, measure the blind set.
+
 ## First version (by 10 January)
 
     rsoldcpu check app.exe plugin.dll --cpu nehalem
@@ -381,6 +399,8 @@ Known answers pass with MinGW-w64. With Clang at -O3 one of the thirteen answers
 The action was run on GitHub by the job of release 0.1.0 (36 seconds). It passed a clean program, failed on the test program with unchecked AVX2 code, and passed the same program again with `old` set. Not tried: use from another repository, which is only possible once this one is public or shares its actions, and Windows runners outside GitHub.
 
 Release 0.1.1 has the fix for tangled files, the branches named for undecided results and the fix for damaged export tables. Its Windows build took 1 minute 39 seconds and all known answers pass with MSVC. `upload-artifact` v7 works there, and the release job downloaded its file and ran the action on it.
+
+The sources are formatted with clang-format 18 and the settings in `.clang-format`.
 
 Next: 32-bit files. They need their own start-up code, argument passing, test programs and a blind measurement, see "32-bit files". If that is not finished by 20 January they stay "not checked".
 
