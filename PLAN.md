@@ -325,6 +325,23 @@ Up to 12 branches were printed for this reading. Those after the second never we
 
 An export table that claims four billion entries kept the program busy for more than a minute. It now stops at the first entry that is not in the file. A list of imports that points at itself ends too. A test covers the exports. 800 changed copies of two test programs ran under the address and undefined behaviour sanitizers without a crash, each in less than 8 seconds.
 
+## 32-bit files
+
+### Pass mark, written before any 32-bit file was downloaded
+
+Written on 26 December 2026. Until this mark is met, 32-bit files stay "not checked" in every release.
+
+1. The known-answer programs give the same answers as 32-bit programs, built with MinGW-w64, Clang and MSVC.
+2. The rules for 64-bit files do not change. The report on 64-bit files stays the same, line by line.
+3. The rules for 32-bit files are written down and tried on practice sets first. Nothing from a practice set can be part of the blind set.
+4. The blind set is a list of packages with 32-bit Windows files from PyPI, npm, NuGet and other public sources, in random order with a fixed seed. The hash of the list and of the sources is written here before the first file is downloaded. If fewer than 30 packages raise an alarm, further packages follow in the order of the list, and no alarm is read before that.
+5. Counted, read and judged as in the fourth set: by package, up to three alarm files each, not settled counts as wrong.
+6. Pass: at least 30 packages with an alarm, at most 3 of them wrong. At most 35% of the files with newer instructions are undecided.
+7. A miss is written down as it is. The rules are not adjusted to the blind set.
+8. If this is not finished by 20 January, 32-bit files stay "not checked" in the final version.
+
+The default oldest processor stays `windows10`. 32-bit Windows 10 itself asks only for SSE2, so an SSE3 instruction in a 32-bit program is not reported unless a processor without it is named, such as `x86-64`.
+
 ## First version (by 10 January)
 
     rsoldcpu check app.exe plugin.dll --cpu nehalem
@@ -363,9 +380,9 @@ Known answers pass with MinGW-w64. With Clang at -O3 one of the thirteen answers
 
 The action was run on GitHub by the job of release 0.1.0 (36 seconds). It passed a clean program, failed on the test program with unchecked AVX2 code, and passed the same program again with `old` set. Not tried: use from another repository, which is only possible once this one is public or shares its actions, and Windows runners outside GitHub.
 
-Release 0.1.1 has the fix for tangled files, the branches named for undecided results and the fix for damaged export tables. Its Windows build took 1 minute 39 seconds and all known answers pass with MSVC. `upload-artifact` v7 works there.
+Release 0.1.1 has the fix for tangled files, the branches named for undecided results and the fix for damaged export tables. Its Windows build took 1 minute 39 seconds and all known answers pass with MSVC. `upload-artifact` v7 works there, and the release job downloaded its file and ran the action on it.
 
-Next: 32-bit files. They need their own start-up code, argument passing, test programs and a blind measurement with the pass mark of the fourth set. If that is not finished by 20 January they stay "not checked".
+Next: 32-bit files. They need their own start-up code, argument passing, test programs and a blind measurement, see "32-bit files". If that is not finished by 20 January they stay "not checked".
 
 ## Dates
 
