@@ -81,7 +81,10 @@ int main(int argc, char **argv) {
                                 }
                             }
         if (!found) {
-            printf("%s: not in the results\n", w.name);
+            bool there = false;
+            for (auto &f : a.functions)
+                there |= marked(f.a, w.id);
+            printf("%s: not in the results%s\n", w.name, there ? ", no newer instruction in it" : "");
             bad = 1;
         }
     }
