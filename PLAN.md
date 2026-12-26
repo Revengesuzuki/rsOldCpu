@@ -1,6 +1,6 @@
 # rsOldCpu plan
 
-Written 25 December 2026, last updated 26 December. Status: the third rule set passed the accuracy target on the fourth set (2 of 31 packages wrong, limit 3), after two rule sets had missed it. The first version is in `src/` and gives the same verdicts as the trial. It builds with MSVC and passes its tests on Windows.
+Written 25 December 2026, last updated 26 December. Status: the third rule set passed the accuracy target on the fourth set (2 of 31 packages wrong, limit 3), after two rule sets had missed it. The first version gives the same verdicts as the trial. It is released as 0.1.0, in the private repository.
 
 rsOldCpu answers one question about a Windows release: will this build still start on the oldest processor you promise? It lists newer CPU instructions per function, looks for a CPU check in front of them, and compares the result with the previous release.
 
@@ -264,7 +264,7 @@ C++20, CMake, GPL-3.0-or-later. Zydis and Zycore (MIT) are the only dependencies
 
 ### State on 26 December
 
-Points 1 to 8 are written. Compared with the frozen trial on all 7,353 files of the fourth set, the program gives the same verdict on every x64 file it checks. 2,287 files are reported as "not checked": 32-bit, ARM64 and .NET. The trial had counted some of the .NET files as x64 files with nothing newer or without a caller.
+All nine points are written and released as 0.1.0. Compared with the frozen trial on all 7,353 files of the fourth set, the program gives the same verdict on every x64 file it checks. 2,287 files are reported as "not checked": 32-bit, ARM64 and .NET. The trial had counted some of the .NET files as x64 files with nothing newer or without a caller.
 
 Small decisions:
 
@@ -278,9 +278,15 @@ Small decisions:
 - The program is built once, in the Windows job. The release job attaches that file and does not build a second one, so the released file is the tested one. It stops when the sources have changed since that build.
 - The hash has to be in `action.yml` before the release exists. So the order is: Windows job, copy the hash it prints, commit, publish the release. The release job then runs the action on test programs with known answers.
 
-Known answers pass with MinGW-w64. With Clang at -O3 one of the thirteen answers is weaker, "undecided" for a switch that is only set behind a check. With MSVC all of them pass too, in the Windows job that is started by hand (1 minute 42 seconds). There the program also checks itself and raises no alarm. Damaged input: 1,500 changed copies of one program under the address and undefined behaviour sanitizers, no crash and no hang. That run found an endless loop on damaged section sizes, now fixed. After the fix the comparison with the trial was repeated on the extension batch only (1,925 files), again without a difference.
+Known answers pass with MinGW-w64. With Clang at -O3 one of the thirteen answers is weaker, "undecided" for a switch that is only set behind a check. With MSVC all of them pass too, in the Windows job that is started by hand (about 2 minutes). There the program also checks itself and raises no alarm. Damaged input: 1,500 changed copies of one program under the address and undefined behaviour sanitizers, no crash and no hang. That run found an endless loop on damaged section sizes, now fixed. After the fix the comparison with the trial was repeated on the extension batch only (1,925 files), again without a difference.
 
-Point 9, the action, is written. Its script was tried on Linux with a stand-in for the download. The job of release 0.1.0 runs it on GitHub for the first time.
+The action was run on GitHub by the job of release 0.1.0 (36 seconds). It passed a clean program, failed on the test program with unchecked AVX2 code, and passed the same program again with `old` set. Not tried: use from another repository, which is only possible once this one is public or shares its actions, and Windows runners outside GitHub.
+
+Next, in this order:
+
+1. Sort undecided files by cause, on a development set. The lists of the measured packages are not in this repository, so a new set has to be drawn from the same four sources. What it contains can never be part of a blind set.
+2. Decide by 5 January whether one change to the rules is worth a fifth blind set. Without such a set the rules stay as they are, and 0.1.0 only gets bug fixes.
+3. 32-bit files only if that is settled by 10 January. They need their own start-up code, argument passing and measurement.
 
 ## Dates
 
@@ -289,7 +295,7 @@ Point 9, the action, is written. Its script was tried on Linux with a stand-in f
 | 26 Dec | Fourth set measured and read: passed |
 | 7 Jan | PE reader, decoder, function limits, CPU table, tests with known answers from MSVC, Clang and MinGW |
 | 9 Jan | Check detection, call paths, function pointers, MinGW start-up code |
-| 10 Jan | Release comparison, exit codes, Action, first working version |
+| 10 Jan | Release comparison, exit codes, Action, first working version: done on 26 December |
 | 20 Jan | End of development: fewer undecided files, 32-bit files if time allows |
 | 21 Jan on | Audit and bug fixes only |
 | 23 Jan | Final version ready |
