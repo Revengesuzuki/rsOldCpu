@@ -49,6 +49,12 @@ Each use of a newer instruction gets a level:
 17. All other unchecked uses are undecided.
 18. BMI1 and BMI2 count as one set in rule 12, as they did in the measurement.
 
+## Branches named for undecided results
+
+An undecided result with a path names up to two branches, the nearest first and one for each function on the path. A branch is named when it might be a feature test as rule 13 describes and one of its outcomes keeps the newer code, or the call that leads there, from running. If no single branch decides, the nearest of those that decide together is named. A step of the path with a call that no such branch guards is passed over.
+
+This is a hint and changes no result. The real check may be somewhere else, for example where a pointer table is chosen.
+
 ## Rules tried and dropped
 
 | Rule | Why it went |
