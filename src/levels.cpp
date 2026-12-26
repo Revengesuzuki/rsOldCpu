@@ -86,7 +86,8 @@ void Analysis::solve(Fn &f, vector<char> &tb, int en, vector<char> &out) {
 }
 
 void Analysis::run() {
-    ZydisDecoderInit(&decoder, ZYDIS_MACHINE_MODE_LONG_64, ZYDIS_STACK_WIDTH_64);
+    ZydisDecoderInit(&decoder, x86() ? ZYDIS_MACHINE_MODE_LEGACY_32 : ZYDIS_MACHINE_MODE_LONG_64,
+                     x86() ? ZYDIS_STACK_WIDTH_32 : ZYDIS_STACK_WIDTH_64);
     readDirectories();
     buildPending();
     if (tangled)
@@ -107,6 +108,10 @@ void Analysis::run() {
 }
 
 void Analysis::buildPending() {
+    if (todo.empty() && !later.empty()) {
+        todo.insert(*later.begin());
+        later.erase(later.begin());
+    }
     while (!todo.empty()) {
         u32 a = *todo.begin();
         todo.erase(todo.begin());
@@ -114,6 +119,12 @@ void Analysis::buildPending() {
         if (overlapping()) {
             tangled = true;
             todo.clear();
+        }
+        while (todo.empty() && !later.empty() && !tangled) {
+            u32 p = *later.begin();
+            later.erase(later.begin());
+            if (!read.count(p)) // else a jump table leads there, or it is a function already
+                todo.insert(p);
         }
     }
 }
@@ -162,27 +173,30 @@ void Analysis::findInitialisers() {
                     if (x.dst == 2)
                         dx = x.disp;
                 }
+                if (x86() && x.op == Op::Push)
+                    dx = c, c = x.ref ? x.ref : -1;
                 if (x.op == Op::Call || x.op == Op::CallIndirect) {
                     string nm = x.op == Op::Call ? importThunk(x.tgt)
                                                  : (x.glob && imports_.count(x.disp) ? imports_[x.disp] : "");
                     bool st = nm.empty() && x.op == Op::Call && c > 0 && dx > c && dx - c < 200000 &&
-                              (dx - c) % 8 == 0 && !image.exec(c) && [&] {
+                              (dx - c) % image.step == 0 && !image.exec(c) && [&] {
                                   u64 z = 1;
-                                  return image.rd(u32(c), z) && z == 0;
+                                  return image.pointer(u32(c), z) && z == 0;
                               }();
                     if ((nm == "_initterm" || nm == "_initterm_e" || st) && c > 0 && dx > c &&
                         dx - c < 200000) {
                         vector<u32> v;
                         bool good = true;
-                        for (i64 a = c; a < dx; a += 8) {
+                        for (i64 a = c; a < dx; a += image.step) {
                             u64 q;
-                            if (!image.rd(u32(a), q)) {
+                            if (!image.pointer(u32(a), q)) {
                                 good = false;
                                 break;
                             }
                             if (!q)
                                 continue;
-                            if (!relocs.count(a) || !image.exec(q - image.base)) {
+                            if ((!relocs.count(a) && !(x86() && relocs.empty())) ||
+                                !image.exec(q - image.base)) {
                                 good = false;
                                 break;
                             }
@@ -203,9 +217,9 @@ void Analysis::findInitialisers() {
     if (relocs.empty())
         for (auto &z : image.s)
             if (!z.x)
-                for (u32 a = z.va; a + 8 <= z.va + std::min(z.vsz, z.rsz); a += 8) {
+                for (u32 a = z.va; a + image.step <= z.va + std::min(z.vsz, z.rsz); a += image.step) {
                     u64 v;
-                    if (image.rd(a, v) && v > image.base && v < image.base + image.size &&
+                    if (image.pointer(a, v) && v > image.base && v < image.base + image.size &&
                         (indexOf.count(u32(v - image.base)))) {
                         relocs.insert(a);
                         dataPointers.insert(u32(v - image.base));
@@ -213,15 +227,17 @@ void Analysis::findInitialisers() {
                 }
     for (u32 a : relocs) {
         u64 m, v;
-        if (image.rd(a - 8, m) && m == ~0ull && !relocs.count(a - 8) && [&] {
+        const u32 step = image.step;
+        const u64 none = x86() ? 0xffffffff : ~0ull;
+        if (image.pointer(a - step, m) && m == none && !relocs.count(a - step) && [&] {
                 u32 q = a;
                 while (relocs.count(q))
-                    q += 8;
+                    q += step;
                 u64 z = 1, y = 0;
-                return image.rd(q, z) && !z && image.rd(q + 8, y) && y == ~0ull;
+                return image.pointer(q, z) && !z && image.pointer(q + step, y) && y == none;
             }())
-            for (u32 q = a; image.rd(q, v) && v && relocs.count(q) && image.exec(u32(v - image.base));
-                 q += 8) {
+            for (u32 q = a; image.pointer(q, v) && v && relocs.count(q) && image.exec(u32(v - image.base));
+                 q += step) {
                 u32 t = v - image.base;
                 buildFunction(t);
                 roots.push_back(t);
@@ -244,9 +260,17 @@ void Analysis::collectGlobals() {
                     if (x.op == Op::Lea || x.mr)
                         nodes.insert(x.disp);
                 }
+    if (x86())
+        for (auto &f : functions)
+            for (auto &b : f.blocks)
+                for (auto &x : b.code)
+                    if (x.ref && !image.exec(x.ref)) {
+                        nodes.insert(x.ref);
+                        addressed.insert(x.ref);
+                    }
     for (u32 a : relocs) {
         u64 v;
-        if (image.rd(a, v) && v > image.base && v < image.base + image.size &&
+        if (image.pointer(a, v) && v > image.base && v < image.base + image.size &&
             !image.exec(u32(v - image.base))) {
             nodes.insert(u32(v - image.base));
             addressed.insert(u32(v - image.base));
@@ -283,6 +307,11 @@ bool Analysis::needsTracking(Fn &f) {
         if (decided(b) >= 0 || alias)
             return true;
         for (auto &x : b.code) {
+            if (x.ref) {
+                auto g = cpuGlobals.lower_bound(x.ref);
+                if (g != cpuGlobals.end() && *g < x.ref + 128)
+                    return true;
+            }
             if (x.glob && (x.mr || x.op == Op::Lea)) {
                 if (isCpuGlobal(x.disp))
                     return true;
@@ -291,7 +320,7 @@ bool Analysis::needsTracking(Fn &f) {
                     return true;
                 if (x.op == Op::Mov && relocs.count(u32(x.disp))) {
                     u64 v;
-                    if (image.rd(u32(x.disp), v) && v > image.base && v < image.base + image.size) {
+                    if (image.pointer(u32(x.disp), v) && v > image.base && v < image.base + image.size) {
                         auto g = cpuGlobals.lower_bound(u32(v - image.base));
                         if (g != cpuGlobals.end() && *g < v - image.base + 64)
                             return true;
@@ -314,9 +343,9 @@ bool Analysis::needsTracking(Fn &f) {
                 return true;
             if (x.glob && x.mr && relocs.count(u32(x.disp))) {
                 u64 v;
-                if (image.rd(u32(x.disp), v) && v > image.base && v < image.base + image.size) {
+                if (image.pointer(u32(x.disp), v) && v > image.base && v < image.base + image.size) {
                     u32 t = u32(v - image.base);
-                    if (!image.exec(t) && relocs.count(t) && image.rd(t, v) && v > image.base &&
+                    if (!image.exec(t) && relocs.count(t) && image.pointer(t, v) && v > image.base &&
                         v < image.base + image.size)
                         t = u32(v - image.base);
                     if (image.exec(t)) {
@@ -367,6 +396,10 @@ void Analysis::trackAll() {
                         f.ptrs.push_back({(int)k, (u32)x.disp});
                     if (x.glob && (x.op == Op::Lea || x.mr) && !image.exec(x.disp))
                         f.data.push_back({(int)k, nodeOf(x.disp)});
+                    if (x.ref && x.op != Op::Lea && image.exec(x.ref) && indexOf.count(x.ref))
+                        f.ptrs.push_back({(int)k, x.ref});
+                    if (x.ref && x.op != Op::Lea && !image.exec(x.ref))
+                        f.data.push_back({(int)k, nodeOf(x.ref)});
                 }
         for (size_t k = 0; k < f.blocks.size(); k++)
             for (auto &x : f.blocks[k].code)
@@ -476,7 +509,7 @@ void Analysis::spreadOnce() {
                     continue;
                 for (u32 a : slots[k]) {
                     u64 v;
-                    if (!image.rd(a, v) || v <= image.base || v >= image.base + image.size)
+                    if (!image.pointer(a, v) || v <= image.base || v >= image.base + image.size)
                         continue;
                     u32 t = v - image.base;
                     if (image.exec(t))
@@ -637,7 +670,7 @@ void Analysis::rankUnreferenced() {
         if (!nodeLevel.count(d.first)) {
             for (u32 a : d.second) {
                 u64 v;
-                if (image.rd(a, v) && image.exec(u32(v - image.base))) {
+                if (image.pointer(a, v) && image.exec(u32(v - image.base))) {
                     auto it = indexOf.find(u32(v - image.base));
                     if (it != indexOf.end() && functions[it->second].level <= 0)
                         functions[it->second].unreadTable = true;

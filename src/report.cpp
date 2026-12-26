@@ -36,7 +36,9 @@ static string disassemble(const Analysis &a, u32 rva) {
     ZydisDisassembledInstruction i;
     for (u32 n : {15u, 8u, 5u, 3u}) // the section may end right behind the instruction
         if (const u8 *p = a.image.at(rva, n))
-            if (ZYAN_SUCCESS(ZydisDisassembleIntel(ZYDIS_MACHINE_MODE_LONG_64, a.image.base + rva, p, n, &i)))
+            if (ZYAN_SUCCESS(ZydisDisassembleIntel(a.image.step == 4 ? ZYDIS_MACHINE_MODE_LEGACY_32
+                                                                     : ZYDIS_MACHINE_MODE_LONG_64,
+                                                   a.image.base + rva, p, n, &i)))
                 return i.text;
     return "";
 }
@@ -199,7 +201,7 @@ static void possibleChecks(const Analysis &a, const Fn &f, Finding &d) {
     }
 }
 
-FileReport checkFile(const std::filesystem::path &path, const string &name, IsaSet has) {
+FileReport checkFile(const std::filesystem::path &path, const string &name, IsaSet has, bool x86) {
     FileReport r;
     r.name = name;
     r.named = namedAfterCpu(name);
@@ -211,7 +213,7 @@ FileReport checkFile(const std::filesystem::path &path, const string &name, IsaS
     }
     Analysis a;
     a.allow = has;
-    if (!a.image.load(std::move(bytes))) {
+    if (!a.image.load(std::move(bytes)) || (a.image.kind == Image::Kind::X86 && !x86)) {
         using K = Image::Kind;
         r.verdict = a.image.kind == K::Broken ? Verdict::Broken : Verdict::NotChecked;
         r.why = a.image.kind == K::Broken  ? "damaged PE file"
@@ -245,6 +247,7 @@ FileReport checkFile(const std::filesystem::path &path, const string &name, IsaS
                     decoded += x.len;
     }
     r.functions = a.functions.size();
+    r.listed = a.image.kind != Image::Kind::X86;
     r.decoded = listed ? std::min(100.0, 100.0 * decoded / listed) : 0;
 
     // level of each instruction set in each function: that of its best reached use

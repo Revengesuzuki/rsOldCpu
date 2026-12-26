@@ -48,16 +48,22 @@ bool Image::load(vector<u8> bytes) {
     if (!g(u64(pe) + 4, machine) || !g(u64(pe) + 6, sections) || !g(u64(pe) + 20, optional) ||
         !g(u64(pe) + 24, magic))
         return false;
-    if (machine != 0x8664 || magic != 0x20b) {
+    bool x86 = machine == 0x14c && magic == 0x10b;
+    if (!x86 && (machine != 0x8664 || magic != 0x20b)) {
         kind = machine == 0x14c ? Kind::X86 : machine == 0xaa64 ? Kind::Arm64 : Kind::Other;
         return false;
     }
     u64 o = u64(pe) + 24;
     u32 count = 0;
-    if (!g(o + 16, ep) || !g(o + 24, base) || !g(o + 56, size) || !g(o + 108, count))
+    u32 tables = x86 ? 96 : 112, base32 = 0;
+    if (!g(o + 16, ep) || !g(o + 56, size) || !g(o + tables - 4, count))
         return false;
+    if (x86 ? !g(o + 28, base32) : !g(o + 24, base))
+        return false;
+    if (x86)
+        base = base32, step = 4;
     for (u32 i = 0; i < count && i < 16; i++)
-        if (!g(o + 112 + i * 8, dir[i][0]) || !g(o + 116 + i * 8, dir[i][1]))
+        if (!g(o + tables + i * 8, dir[i][0]) || !g(o + tables + 4 + i * 8, dir[i][1]))
             return false;
     o += optional;
     for (int i = 0; i < sections; i++, o += 40) {
@@ -81,7 +87,7 @@ bool Image::load(vector<u8> bytes) {
         x.w = c & 0x80000000;
         s.push_back(x);
     }
-    kind = Kind::X64;
+    kind = x86 ? Kind::X86 : Kind::X64;
     if (dir[14][0]) {
         rd(dir[14][0] + 16, flags);
         rd(dir[14][0] + 64, native);

@@ -19,6 +19,7 @@ static const char usage[] =
     "  --old PATH     previous release; only what it did not have counts as a problem\n"
     "  --all          also list functions behind a check and functions without a caller\n"
     "  --strict       files named after a processor or instruction set count as problems too\n"
+    "  --x86          also check 32-bit files; the rules for them are not measured yet\n"
     "  --jobs N       files checked at the same time (default: 2)\n"
     "\n"
     "Exit code: 0 no problem found, 1 problem found, 2 something could not be checked.\n"
@@ -63,7 +64,7 @@ static bool collect(const string &arg, vector<Input> &out) {
     return !e;
 }
 
-static vector<FileReport> checkAll(const vector<Input> &in, IsaSet has, unsigned jobs) {
+static vector<FileReport> checkAll(const vector<Input> &in, IsaSet has, unsigned jobs, bool x86) {
     vector<FileReport> out(in.size());
     std::atomic<size_t> next = 0;
     vector<std::thread> pool;
@@ -71,7 +72,7 @@ static vector<FileReport> checkAll(const vector<Input> &in, IsaSet has, unsigned
         pool.emplace_back([&] {
             for (size_t i; (i = next++) < in.size();)
                 try {
-                    out[i] = checkFile(in[i].path, in[i].name, has);
+                    out[i] = checkFile(in[i].path, in[i].name, has, x86);
                 } catch (const std::exception &e) {
                     out[i] = {};
                     out[i].name = in[i].name;
@@ -137,7 +138,10 @@ static void print(const FileReport &r, const FileReport *old, bool all) {
         printf("  note: %s\n", m.c_str());
     if (r.named && (r.noCheck || r.undecided))
         printf("  note: the name says which processor this file is for, so its loader has to check\n");
-    printf("  decoded %.1f%% of the listed code, %zu functions", r.decoded, r.functions);
+    if (r.listed)
+        printf("  decoded %.1f%% of the listed code, %zu functions", r.decoded, r.functions);
+    else
+        printf("  32-bit file, %zu functions, rules not measured yet", r.functions);
     if (r.unresolved)
         printf(", %zu with a jump table that could not be followed", r.unresolved);
     printf("\n");
@@ -171,7 +175,7 @@ static int run(vector<string> args) {
         return fail("unknown command '" + args[0] + "', see rsoldcpu --help");
     vector<string> paths;
     string cpu = "windows10", old;
-    bool all = false, strict = false;
+    bool all = false, strict = false, x86 = false;
     unsigned jobs = 2;
     for (size_t k = 1; k < args.size(); k++) {
         const string &a = args[k];
@@ -186,6 +190,8 @@ static int run(vector<string> args) {
             all = true;
         else if (a == "--strict")
             strict = true;
+        else if (a == "--x86")
+            x86 = true;
         else if (a == "--cpu" || a == "--old") {
             if (!value(a == "--cpu" ? cpu : old))
                 return fail(a + " needs a value");
@@ -211,7 +217,7 @@ static int run(vector<string> args) {
     if (files.empty())
         return fail("no Windows programs in there");
 
-    auto now = checkAll(files, c->has, jobs), then = checkAll(before, c->has, jobs);
+    auto now = checkAll(files, c->has, jobs, x86), then = checkAll(before, c->has, jobs, x86);
     // one file against one file may have been renamed
     bool pair = files.size() == 1 && before.size() == 1;
     std::map<Verdict, int> count;

@@ -26,8 +26,9 @@ struct Image {
     u64 base = 0;
     u32 dir[16][2]{};
     enum class Kind { Broken, NotPe, X64, X86, Arm64, Other } kind = Kind::Broken;
+    u32 step = 8; // size of a pointer
 
-    // Reads the headers. False unless the file is an x64 program or library.
+    // Reads the headers. False unless the file is an x64 or x86 program or library.
     bool load(vector<u8> bytes);
     const Section *sec(u32 rva) const;
     bool exec(u32 rva) const;
@@ -43,6 +44,14 @@ struct Image {
             return false;
         memcpy(&o, p, sizeof(T));
         return true;
+    }
+
+    // a pointer of the size this program uses
+    bool pointer(u32 rva, u64 &o) const {
+        u32 low = 0;
+        if (step == 8)
+            return rd(rva, o);
+        return rd(rva, low) && (o = low, true);
     }
 
   private:

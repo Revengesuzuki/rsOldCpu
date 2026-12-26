@@ -20,9 +20,13 @@ bool Analysis::systemModule(string s) {
     return false;
 }
 
-static int gpr(ZydisRegister r) {
+static int gpr(ZydisRegister r, bool x86) {
     if (r == ZYDIS_REGISTER_NONE)
         return 16;
+    if (x86) {
+        r = ZydisRegisterGetLargestEnclosing(ZYDIS_MACHINE_MODE_LEGACY_32, r);
+        return r >= ZYDIS_REGISTER_EAX && r <= ZYDIS_REGISTER_EDI ? r - ZYDIS_REGISTER_EAX : 16;
+    }
     ZydisRegister l = ZydisRegisterGetLargestEnclosing(ZYDIS_MACHINE_MODE_LONG_64, r);
     return l >= ZYDIS_REGISTER_RAX && l <= ZYDIS_REGISTER_R15 ? l - ZYDIS_REGISTER_RAX : 16;
 }
@@ -56,7 +60,7 @@ bool Analysis::decode(u32 r, Ins &o) {
         auto &q = op[k];
         bool R = q.actions & ZYDIS_OPERAND_ACTION_MASK_READ, W = q.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE;
         if (q.type == ZYDIS_OPERAND_TYPE_REGISTER) {
-            int g = gpr(q.reg.value);
+            int g = gpr(q.reg.value, x86());
             if (g < 16) {
                 if (R)
                     o.rd |= 1u << g;
@@ -75,9 +79,17 @@ bool Analysis::decode(u32 r, Ins &o) {
                 o.glob = true;
                 o.disp = (i64)r + i.length + q.mem.disp.value;
             } else {
-                o.mb = gpr(q.mem.base);
-                o.mi = gpr(q.mem.index);
+                o.mb = gpr(q.mem.base, x86());
+                o.mi = gpr(q.mem.index, x86());
                 o.disp = q.mem.disp.value;
+                u32 to = u32(q.mem.disp.value) - u32(image.base);
+                if (x86() && to < image.size && q.mem.segment != ZYDIS_REGISTER_FS && image.sec(to)) {
+                    if (o.mb == 16 && o.mi == 16) {
+                        o.glob = true;
+                        o.disp = to;
+                    } else
+                        o.ref = to; // table[index]
+                }
             }
             if (q.mem.type == ZYDIS_MEMOP_TYPE_MEM) {
                 o.mr |= R;
@@ -86,6 +98,13 @@ bool Analysis::decode(u32 r, Ins &o) {
         } else if (q.type == ZYDIS_OPERAND_TYPE_IMMEDIATE)
             o.imm = true;
     }
+    if (x86() && o.imm)
+        for (int k = 0; k < 2; k++) {
+            u32 to = u32(i.raw.imm[k].value.u) - u32(image.base);
+            if (i.raw.imm[k].size == 32 && !i.raw.imm[k].is_relative && to < image.size && image.sec(to) &&
+                (relocs.empty() || relocs.count(r + i.raw.imm[k].offset)))
+                o.ref = to;
+        }
     if (i.cpu_flags) {
         if (i.cpu_flags->modified | i.cpu_flags->set_0 | i.cpu_flags->set_1 | i.cpu_flags->undefined)
             o.wf = true;
@@ -135,6 +154,12 @@ bool Analysis::decode(u32 r, Ins &o) {
         o.op = Op::Cmov;
     else if ((m == ZYDIS_MNEMONIC_XOR || m == ZYDIS_MNEMONIC_SUB) && o.dst < 16 && o.dst == o.src && !o.mr)
         o.op = Op::Zero;
+    if (x86() && o.op == Op::Mov && o.imm && o.ref && o.dst < 16 && !o.mw) { // the same as LEA on x64
+        o.op = Op::Lea;
+        o.glob = true;
+        o.disp = o.ref;
+        o.imm = false;
+    }
     return true;
 }
 
@@ -157,14 +182,14 @@ void Analysis::readDirectories() {
             }
             for (u32 j = 0;; j++) {
                 u64 v;
-                if (!image.rd(ilt + j * 8, v) || !v)
+                if (!image.pointer(ilt + j * image.step, v) || !v)
                     break;
-                if (++entries > image.f.size() / 8)
+                if (++entries > image.f.size() / image.step)
                     return;
                 if (!systemModule(image.str(nm)))
-                    otherModules.insert(iat + j * 8);
-                imports_[iat + j * 8] =
-                    (v >> 63) ? ("#" + std::to_string(v & 0xffff)) : image.str((u32)v + 2);
+                    otherModules.insert(iat + j * image.step);
+                imports_[iat + j * image.step] =
+                    (v >> (image.step * 8 - 1)) ? ("#" + std::to_string(v & 0xffff)) : image.str((u32)v + 2);
             }
         }
     };
@@ -201,11 +226,12 @@ void Analysis::readDirectories() {
             u16 t;
             if (!image.rd(q, t))
                 break;
-            if (t >> 12 == 10) {
+            if (t >> 12 == (x86() ? 3 : 10)) {
                 u32 a = pg + (t & 0xfff);
                 relocs.insert(a);
                 u64 v;
-                if (image.rd(a, v) && v >= image.base && image.exec(u32(v - image.base)) && !image.exec(a))
+                if (image.pointer(a, v) && v >= image.base && image.exec(u32(v - image.base)) &&
+                    !image.exec(a))
                     dataPointers.insert(u32(v - image.base));
             }
         }
@@ -215,7 +241,7 @@ void Analysis::readDirectories() {
     }
     // pdata, chained entries go to the parent
     std::map<u32, u32> par;
-    u32 n = u32(std::min<u64>(image.dir[3][1], image.f.size()) / 12);
+    u32 n = x86() ? 0 : u32(std::min<u64>(image.dir[3][1], image.f.size()) / 12);
     for (u32 k = 0; k < n; k++) {
         u32 a, b, u;
         u32 e = image.dir[3][0] + k * 12;
@@ -250,14 +276,16 @@ void Analysis::readDirectories() {
     for (auto &e : exports_)
         todo.insert(e.first);
     for (u32 p : dataPointers)
-        if (!inPdata(p) || isStart(p))
+        if (x86())
+            later.insert(p);
+        else if (!inPdata(p) || isStart(p))
             todo.insert(p);
     if (u32 t = image.dir[9][0]) {
         u64 cb;
-        if (image.rd(t + 24, cb) && cb > image.base)
-            for (u32 a = cb - image.base;; a += 8) {
+        if (image.pointer(t + 3 * image.step, cb) && cb > image.base)
+            for (u32 a = cb - image.base;; a += image.step) {
                 u64 v;
-                if (!image.rd(a, v) || !v)
+                if (!image.pointer(a, v) || !v)
                     break;
                 u32 f = v - image.base;
                 if (!image.exec(f))
@@ -337,6 +365,11 @@ void Analysis::buildFunction(u32 a) {
                 todo.insert(x.tgt);
             if (x.op == Op::Lea && x.glob && isStart(x.disp))
                 todo.insert(x.disp);
+            if (x86()) {
+                read.insert(r);
+                if (x.ref && image.exec(x.ref))
+                    later.insert(x.ref);
+            }
             if (x.op == Op::Jcc || x.op == Op::Jmp) {
                 if (x.tgt != a ? mine(x.tgt) : true) {
                     lead.insert(x.tgt);
@@ -391,7 +424,20 @@ void Analysis::buildFunction(u32 a) {
                             T.push_back(t);
                         }
                     };
-                    if (msv > 0x1000)
+                    if (x.ref) { // x86: JMP [table + index * 4]
+                        u32 limit = 2000;
+                        for (auto &y : back)
+                            if (y.cmp) {
+                                limit = y.cmp;
+                                break;
+                            }
+                        for (u32 k = 0; k < limit; k++) {
+                            u64 v;
+                            if (!image.pointer(x.ref + k * 4, v) || !mine(u32(v - image.base)))
+                                break;
+                            T.push_back(u32(v - image.base));
+                        }
+                    } else if (msv > 0x1000)
                         grab(msv, 0);
                     if (T.empty() && lea > 0)
                         grab(lea + (msv > 0 ? msv : 0), lea);
@@ -642,4 +688,24 @@ void Analysis::dropJunk() {
 bool Analysis::leaves(Fn &f, const std::pair<int, u32> &c) {
     auto &b = f.blocks[c.first];
     return b.code.back().op == Op::Jcc && b.code.back().tgt == c.second && maybeFeatureTest(b);
+}
+
+// x86: how many bytes of arguments a call takes off the stack. For functions of other modules and calls
+// through a pointer: all that was pushed for it, unless the caller cleans up.
+u32 Analysis::cleanup(const Blk &b, const Ins &x) {
+    if (auto it = indexOf.find(x.tgt);
+        x.op == Op::Call && it != indexOf.end() && importThunk(x.tgt).empty()) {
+        for (auto &z : functions[it->second].blocks)
+            if (!z.code.empty() && z.code.back().op == Op::Ret)
+                return u32(z.code.back().iv);
+        return 0;
+    }
+    size_t k = &x - b.code.data();
+    for (size_t j = k + 1; j < b.code.size() && j < k + 4; j++)
+        if (b.code[j].op == Op::AddImm && b.code[j].dst == 4)
+            return 0;
+    u32 bytes = 0;
+    while (k-- > 0 && b.code[k].op != Op::Call && b.code[k].op != Op::CallIndirect)
+        bytes += b.code[k].op == Op::Push ? 4 : 0;
+    return bytes;
 }

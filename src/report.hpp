@@ -33,9 +33,11 @@ struct FileReport {
     vector<Finding> findings;
     vector<string> remarks;
     size_t functions = 0, unresolved = 0;
+    bool listed = true; // has an unwind table to compare with; 32-bit files have none
     double decoded = 0; // share of the code listed in the unwind table that was decoded, in percent
 };
 
 const char *resultName(Result r);
-FileReport checkFile(const std::filesystem::path &path, const string &name, IsaSet has);
+// X86: also check 32-bit files, whose rules are not measured yet
+FileReport checkFile(const std::filesystem::path &path, const string &name, IsaSet has, bool x86 = false);
 bool namedAfterCpu(const string &path);

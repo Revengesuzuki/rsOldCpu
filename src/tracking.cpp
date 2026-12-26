@@ -34,8 +34,10 @@ struct Walk {
     void refer(Val v);
     u8 load(Val a);
     void store(Val a, u8 c);
-    void pass(u32 t);
-    u8 returned(u32 t);
+    void pass(u32 t, bool tail = false);
+    u8 returned(u32 t, bool tail = false);
+    std::pair<Val, u8> argument(int i, bool tail = false);
+    void putAt(i64 at, Val v, u8 c);
 };
 
 int Analysis::argIndex(int q) {
@@ -215,7 +217,8 @@ bool Analysis::pure(Fn &f) {
                 if (q == returns.end() || !(q->second & 1))
                     return false;
             }
-            if (x.mr && x.op != Op::Pop && !(x.glob && isCpuGlobal(x.disp)) && x.mb != 4)
+            if (x.mr && x.op != Op::Pop && !(x.glob && isCpuGlobal(x.disp)) && x.mb != 4 &&
+                !(x86() && x.mb == 5))
                 return false;
             if (x.mw && x.mb != 4)
                 return false;
@@ -379,11 +382,31 @@ void Walk::refer(Val v) {
         refs.insert({k, (u32)v.v});
 }
 
+// Argument 1 to 4 of a call. x64: RCX, RDX, R8, R9. x86: ECX and three stack slots.
+std::pair<Val, u8> Walk::argument(int i, bool tail) {
+    static constexpr int reg[] = {1, 2, 8, 9};
+    if (!A.x86() || !i)
+        return {s.r[reg[i]], s.c[reg[i]]};
+    if (s.r[4].k != 2)
+        return {};
+    i64 at = s.r[4].v + 4 * (i - 1) + (tail ? 4 : 0);
+    if (auto &o = s.out[at / 4 & 15]; o.at == at)
+        return {o.v, o.c};
+    if (at < 4)
+        return {};
+    auto q = stv.find(at);
+    return {q != stv.end() && q->second.k < 9 ? q->second : Val{}, load({2, at})};
+}
+
+void Walk::putAt(i64 at, Val v, u8 c) {
+    s.out[at / 4 & 15] = {at, v, c};
+}
+
 u8 Walk::load(Val a) {
     if (a.k == 1)
         return A.isCpuGlobal(a.v) ? 1 : 0;
     if (a.k == 2) {
-        for (int z = 0; z < 8; z++) {
+        for (int z = 0; z < (int)A.image.step; z++) {
             auto q = stk.find(a.v - z);
             if (q != stk.end() && q->second)
                 return q->second;
@@ -407,7 +430,8 @@ void Walk::store(Val a, u8 c) {
             o |= c;
             A.again = true;
         }
-        if ((c & 1) && a.v >= 8 && a.v < 256 && A.outPointers[f.a].insert(4 * 0x100000 + a.v).second)
+        if (!A.x86() && (c & 1) && a.v >= 8 && a.v < 256 &&
+            A.outPointers[f.a].insert(4 * 0x100000 + a.v).second)
             A.changed = true;
     } else if (a.k == 3 && (c & 1) && (a.v & 0xfffff) < 4096) {
         if (A.outPointers[f.a].insert(a.v).second)
@@ -415,16 +439,15 @@ void Walk::store(Val a, u8 c) {
     }
 }
 
-void Walk::pass(u32 t) {
+void Walk::pass(u32 t, bool tail) {
     if (!t || !A.indexOf.count(t))
         return;
     u32 m = 0;
-    for (int q : {1, 2, 8, 9}) {
-        int i = A.argIndex(q);
-        Val v = s.r[q];
-        if (s.c[q] & real & ~32)
+    for (int i = 0; i < 4; i++) {
+        auto [v, c] = argument(i, tail);
+        if (c & real & ~32)
             m |= 1u << i;
-        if (s.c[q] & 32)
+        if (c & 32)
             m |= 1u << i;
         if (v.k == 1 && !A.image.exec(v.v)) {
             auto g = A.cpuGlobals.lower_bound(u32(v.v));
@@ -443,7 +466,8 @@ void Walk::pass(u32 t) {
                     A.argMemory[t].size() < 64 && A.argMemory[t].insert(i * 0x100000 + z - v.v).second)
                     A.changed = true;
     }
-    m &= A.liveArguments(A.functions[A.indexOf[t]]);
+    u32 live = A.liveArguments(A.functions[A.indexOf[t]]);
+    m &= A.x86() ? 14 | (live >> 1 & 1) : live;
     u32 &o = A.argColours[t];
     if ((o | m) != o) {
         o |= m;
@@ -458,22 +482,21 @@ void Walk::pass(u32 t) {
                     store({2, s.r[4].v - 8 + (z & 0xfffff)}, 1);
                 continue;
             }
-            int q = i == 0 ? 1 : i == 1 ? 2 : i == 2 ? 8 : 9;
-            Val v = s.r[q];
+            Val v = argument(i, tail).first;
             if (v.k)
                 store({v.k, v.v + (z & 0xfffff)}, 1);
         }
     }
 }
 
-u8 Walk::returned(u32 t) {
+u8 Walk::returned(u32 t, bool tail) {
     auto q = A.returns.find(t);
     if (q == A.returns.end())
         return 0;
     u8 o = q->second & 1;
-    for (int z : {1, 2, 8, 9})
-        if (q->second >> (1 + A.argIndex(z)) & 1)
-            o |= s.c[z];
+    for (int i = 0; i < 4; i++)
+        if (q->second >> (1 + i) & 1)
+            o |= argument(i, tail).second;
     return o;
 }
 
@@ -516,7 +539,7 @@ void Walk::call(const Ins &x, bool ha, Val a) {
     if (x.op == Op::CallIndirect && nm.empty()) {
         i64 sl = x.mr ? (ha && a.k == 1 ? a.v : 0) : (x.dst < 16 && s.r[x.dst].k == 4 ? s.r[x.dst].v : 0);
         u64 v;
-        if (sl && A.relocs.count(u32(sl)) && A.image.rd(u32(sl), v) && v > A.image.base &&
+        if (sl && A.relocs.count(u32(sl)) && A.image.pointer(u32(sl), v) && v > A.image.base &&
             v < A.image.base + A.image.size)
             o |= returned(u32(v - A.image.base));
     }
@@ -536,18 +559,20 @@ void Walk::call(const Ins &x, bool ha, Val a) {
     if (A.featImport(nm)) {
         o = 1;
         if (nm[0] != 'I' && nm[0] != 'G')
-            for (int q : {1, 2, 8, 9})
-                if (s.r[q].k == 1 || s.r[q].k == 2)
+            for (int i = 0; i < 4; i++)
+                if (Val v = argument(i).first; v.k == 1 || v.k == 2)
                     for (int z = 0; z < 64; z += 4)
-                        store({s.r[q].k, s.r[q].v + z}, 1);
+                        store({v.k, v.v + z}, 1);
     }
     if (x.op == Op::Call ? A.otherModuleThunk(t) : x.glob && A.otherModules.count(u32(x.disp)))
         o |= 128;
     u32 cl = 0xf07;
     if (t && A.indexOf.count(t))
         cl = A.clobbered(A.functions[A.indexOf[t]]);
-    for (int q : {1, 2, 8, 9})
-        refer(s.r[q]);
+    for (int i = 0; i < 4; i++)
+        refer(argument(i).first);
+    if (A.x86())
+        s.r[4].v += A.cleanup(b, x);
     for (int q : {0, 1, 2, 8, 9, 10, 11})
         if (cl >> q & 1) {
             s.r[q] = {};
@@ -568,8 +593,10 @@ void Walk::write(const Ins &x, bool ha, Val a, Val sv, u8 c) {
     } else
         w = c;
     if (ha) {
-        if (a.k == 2 && x.op == Op::Mov && x.src < 16)
+        if (a.k == 2 && x.op == Op::Mov && (x.src < 16 || sv.k))
             A.spill(stv, a.v, sv);
+        if (A.x86() && a.k == 2)
+            putAt(a.v, x.op == Op::Mov ? sv : Val{}, w);
         if (w)
             store(a, w);
         // values chosen by control flow: constants written by the detector itself or behind a
@@ -613,6 +640,8 @@ void Walk::instruction(const Ins &x) {
         if (x.rf)
             c |= s.fc;
     }
+    if (x.ref && x.op != Op::Lea)
+        refer({1, x.ref});
     switch (x.op) {
     case Op::Cpuid:
         for (int q : {0, 1, 2, 3}) {
@@ -623,9 +652,9 @@ void Walk::instruction(const Ins &x) {
     case Op::Jmp:
     case Op::Jcc:
         if (x.tgt != f.a && A.indexOf.count(x.tgt)) {
-            pass(x.tgt);
+            pass(x.tgt, true);
             if (x.op == Op::Jmp)
-                rc |= returned(x.tgt);
+                rc |= returned(x.tgt, true);
         }
         return;
     case Op::Call:
@@ -642,7 +671,9 @@ void Walk::instruction(const Ins &x) {
         s.fc = 0;
         return;
     case Op::Push:
-        s.r[4].v -= 8;
+        s.r[4].v -= A.image.step;
+        if (A.x86() && s.r[4].k == 2)
+            putAt(s.r[4].v, x.dst < 16 ? s.r[x.dst] : x.ref && x.imm ? Val{1, x.ref} : Val{}, c);
         if (s.r[4].k == 2 && x.dst < 16) {
             if (c)
                 store(s.r[4], c);
@@ -650,7 +681,7 @@ void Walk::instruction(const Ins &x) {
         }
         return;
     case Op::Pop:
-        s.r[4].v += 8;
+        s.r[4].v += A.image.step;
         if (x.dst < 16) {
             s.r[x.dst] = {};
             s.c[x.dst] = 0;
@@ -687,12 +718,14 @@ void Walk::instruction(const Ins &x) {
     Val sv;
     if (x.op == Op::Mov && x.src < 16 && !x.mr)
         sv = s.r[x.src];
+    if (x.op == Op::Mov && x.mw && x.imm && x.ref)
+        sv = {1, x.ref};
     if (x.op == Op::Mov && x.mr && ha) {
         if (a.k == 1 && A.relocs.count(u32(a.v))) {
             auto z = A.image.sec(a.v);
             u64 v;
             if (z && (!z->w || (!A.written.count(u32(a.v)) && !A.addressed.count(u32(a.v)))) &&
-                A.image.rd(u32(a.v), v) && v >= A.image.base && v < A.image.base + A.image.size)
+                A.image.pointer(u32(a.v), v) && v >= A.image.base && v < A.image.base + A.image.size)
                 sv = {1, i64(v - A.image.base)};
         }
         if (a.k == 2) {
@@ -705,6 +738,8 @@ void Walk::instruction(const Ins &x) {
         sv = {4, a.v};
     if (x.mr && x.mb < 16 && x.mi < 16 && (s.c[x.mi] & real) && s.r[x.mb].k == 1)
         pickTable(s.r[x.mb].v + x.disp);
+    if (x.mr && x.ref && x.mi < 16 && (s.c[x.mi] & real))
+        pickTable(x.ref);
     if (x.mw)
         write(x, ha, a, sv, c);
     if (x.op != Op::Mov)
@@ -803,6 +838,15 @@ void Walk::run(bool rec) {
         in[en].r[q] = {3, A.argIndex(q) * 0x100000};
         in[en].c[q] = 2 << A.argIndex(q);
     }
+    if (A.x86()) {
+        in[en].r[2] = {};
+        in[en].c[2] = 0;
+        in[en].out.resize(16);
+        for (int i = 1; i < 4; i++) {
+            stv[4 * i] = {3, i * 0x100000};
+            stk[4 * i] = 2 << i;
+        }
+    }
     int gi = 0;
     long budget = 60L * n + 2000;
     while (!wl.empty() && budget-- > 0) {
@@ -829,6 +873,21 @@ void Walk::run(bool rec) {
                     }
                     if ((d.c[q] | o.c[q]) != d.c[q]) {
                         d.c[q] |= o.c[q];
+                        ch = true;
+                    }
+                }
+                for (size_t q = 0; q < d.out.size(); q++) {
+                    Slot &m = d.out[q];
+                    const Slot &n = o.out[q];
+                    if (m.at == INT64_MIN)
+                        continue;
+                    if (m.at != n.at) {
+                        m = {};
+                        ch = true;
+                        continue;
+                    }
+                    if ((m.v.k && !(m.v == n.v)) || (m.c | n.c) != m.c) {
+                        m = {m.at, m.v == n.v ? m.v : Val{}, u8(m.c | n.c)};
                         ch = true;
                     }
                 }
@@ -900,6 +959,12 @@ void Walk::run(bool rec) {
             for (auto &x : f.blocks[k].code)
                 if (x.glob && (x.op == Op::Lea || x.mr) && !A.image.exec(x.disp)) {
                     u32 d = A.nodeOf(x.disp);
+                    f.data.push_back({selD.count(d) ? -1 : (int)k, d});
+                }
+        for (size_t k = 0; k < n; k++)
+            for (auto &x : f.blocks[k].code)
+                if (x.ref && x.op != Op::Lea && !A.image.exec(x.ref)) {
+                    u32 d = A.nodeOf(x.ref);
                     f.data.push_back({selD.count(d) ? -1 : (int)k, d});
                 }
     }

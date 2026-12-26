@@ -42,6 +42,7 @@ struct Ins {
     u8 w = 0;         // operand width
     i64 iv = 0;       // the constant
     u16 mn = 0;       // Zydis mnemonic
+    u32 ref = 0;      // x86: address in this image that the instruction takes, as a constant or as a table
 };
 
 struct Blk {
@@ -81,10 +82,18 @@ struct Val {
     bool operator==(const Val &o) const { return k == o.k && v == o.v; }
 };
 
+// x86: a stack slot that may become an argument of the next call
+struct Slot {
+    i64 at = INT64_MIN;
+    Val v;
+    u8 c = 0;
+};
+
 struct State {
     Val r[17];
-    u8 c[17]{}; // colours, see tracking.cpp
-    u8 fc = 0;  // colours of the flags
+    u8 c[17]{};       // colours, see tracking.cpp
+    u8 fc = 0;        // colours of the flags
+    vector<Slot> out; // x86 only
     bool init = false;
 };
 
@@ -121,7 +130,9 @@ struct Analysis {
     std::unordered_set<u32>
         otherModules; // imports from modules that are not part of Windows or a language runtime
     vector<u32> roots;
-    std::set<u32> cpuGlobals; // globals that hold CPU information
+    std::set<u32> later;          // x86: possible function starts, used when nothing else has read that code
+    std::unordered_set<u32> read; // x86: instructions read so far
+    std::set<u32> cpuGlobals;     // globals that hold CPU information
     vector<Write> globalWrites;
     std::map<u32, std::set<i64>> outPointers,
         argMemory;                           // CPU information behind pointers, by argument and offset
@@ -134,6 +145,7 @@ struct Analysis {
     u32 farthest = 0; // end of the code read so far
 
     // disasm.cpp
+    bool x86() const { return image.step == 4; }
     static bool systemModule(string s);
     bool decode(u32 r, Ins &o);
     void readDirectories();
@@ -143,6 +155,7 @@ struct Analysis {
     void buildFunction(u32 a);
     string importThunk(u32 t);
     bool leaves(Fn &f, const std::pair<int, u32> &c);
+    u32 cleanup(const Blk &b, const Ins &x);
     void cutDeadCalls();
     void dropJunk();
 
