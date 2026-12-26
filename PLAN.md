@@ -1,6 +1,6 @@
 # rsOldCpu plan
 
-Written 25 December 2026, last updated 26 December. Status: the third rule set passed the accuracy target on the fourth set (2 of 31 packages wrong, limit 3), after two rule sets had missed it. The first version is in `src/` and gives the same verdicts as the trial. Not tried on Windows yet.
+Written 25 December 2026, last updated 26 December. Status: the third rule set passed the accuracy target on the fourth set (2 of 31 packages wrong, limit 3), after two rule sets had missed it. The first version is in `src/` and gives the same verdicts as the trial. It builds with MSVC and passes its tests on Windows.
 
 rsOldCpu answers one question about a Windows release: will this build still start on the oldest processor you promise? It lists newer CPU instructions per function, looks for a CPU check in front of them, and compares the result with the previous release.
 
@@ -239,6 +239,8 @@ The small test program with known answers now gives the expected result for all 
 
 ### Other known gaps
 
+- In a file that asks about the CPU and is built with MSVC, code called directly from `main` is undecided. The runtime has branches of its own in front of `main`, and rule 13 wants two free call steps.
+- A loop that ends with a compare for equality looks like a possible feature test. In a file that asks about the CPU, code behind such a loop in the same function is undecided instead of an alarm. The test programs built with MSVC and Clang showed it. Changing the rule needs a new measurement, so it stays for now.
 - A check for the wrong feature, such as testing SSE4.1 and then using AVX, still counts as a check.
 - The compiler runtime is recognised by six fingerprints taken from these files. Other compiler versions need their own.
 
@@ -273,9 +275,9 @@ Small decisions:
 - Precompiled .NET code (ReadyToRun) is not checked, because the .NET runtime looks at the processor before it uses that code.
 - One of the two wrong alarms of the fourth set is a known-answer case now, with the wrong answer written down as known. The other one is still missing.
 
-Known answers pass with MinGW-w64. With Clang two of the twelve answers are weaker, "undecided" where MinGW gets an exact one. Damaged input: 1,500 changed copies of one program under the address and undefined behaviour sanitizers, no crash and no hang. That run found an endless loop on damaged section sizes, now fixed.
+Known answers pass with MinGW-w64. With Clang at -O3 one of the twelve answers is weaker, "undecided" for a switch that is only set behind a check. With MSVC all of them pass too, in the Windows job that is started by hand (1 minute 42 seconds). There the program also checks itself and raises no alarm. Damaged input: 1,500 changed copies of one program under the address and undefined behaviour sanitizers, no crash and no hang. That run found an endless loop on damaged section sizes, now fixed. After the fix the comparison with the trial was repeated on the extension batch only (1,925 files), again without a difference.
 
-Next: the Windows job with MSVC, then the GitHub Action that runs the released program, then the second wrong alarm as a test. `trial/` goes away after that.
+Next: the GitHub Action that runs the released program, then the second wrong alarm as a test. `trial/` goes away after that.
 
 ## Dates
 
