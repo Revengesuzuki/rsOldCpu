@@ -566,7 +566,7 @@ void Analysis::findPlainPaths() {
     for (auto &f : functions) {
         vector<char> t, g;
         for (auto &b : f.blocks)
-            t.push_back(b.test || maybeFeatureTest(b));
+            t.push_back(b.maybe = b.test || maybeFeatureTest(b));
         if (!f.blocks.empty())
             solve(f, t, entry(f), g);
         for (size_t b = 0; b < f.blocks.size(); b++)

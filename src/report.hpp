@@ -5,6 +5,11 @@
 
 enum class Result { NoCheck, Undecided, CheckFound, NoCaller };
 
+struct Possible {
+    u32 at, function; // a branch and the function it is in
+    string test;      // what it depends on
+};
+
 struct Finding {
     u32 rva = 0, at = 0; // function, first instruction of the lowest level
     string name, text;   // text: the instruction
@@ -13,6 +18,8 @@ struct Finding {
     string why;
     vector<string> path; // from start-up, an export or a pointer table down to the function
     u32 check = 0;       // the branch that keeps it from running, or 0
+    // undecided: branches on the path that may be the check, the nearest first, one for each function
+    vector<Possible> maybe;
 };
 
 enum class Verdict { Nothing, Alarm, Undecided, Checked, NoCaller, NotChecked, Broken };

@@ -113,6 +113,12 @@ static void print(const FileReport &r, const FileReport *old, bool all) {
                 printf("%s %s", k ? " ->" : "", d.path[k].c_str());
             printf("\n");
         }
+        for (auto &m : d.maybe)
+            printf("      %s branch at %x in %x%s%s\n",
+                   &m == &d.maybe[0] ? "possible check:" : "            or:", m.at, m.function,
+                   m.test.empty() ? "" : ", ", m.test.c_str());
+        if (d.maybe.empty() && d.result == Result::Undecided && !d.path.empty())
+            printf("      no branch on this path looks like a check\n");
         if (d.check)
             printf("      check: branch at %x\n", d.check);
     }

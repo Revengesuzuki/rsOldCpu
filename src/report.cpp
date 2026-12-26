@@ -95,6 +95,110 @@ static vector<string> callPath(const Analysis &a, const Fn &f, bool plain, u32 *
     return path;
 }
 
+// Does one outcome of the branch at the end of block TEST keep block TARGET from running?
+static bool decides(const Fn &f, int entry, int test, int target) {
+    vector<int> outcomes = f.blocks[test].next;
+    if (f.blocks[test].code.back().op == Op::Jcc && outcomes.size() < 2)
+        outcomes.push_back(-1); // leaves the function
+    for (int only : outcomes) {
+        vector<char> seen(f.blocks.size());
+        vector<int> open{entry};
+        seen[entry] = 1;
+        while (!open.empty() && !seen[target]) {
+            int b = open.back();
+            open.pop_back();
+            for (int s : f.blocks[b].next)
+                if (!seen[s] && (b != test || s == only)) {
+                    seen[s] = 1;
+                    open.push_back(s);
+                }
+        }
+        if (!seen[target])
+            return true;
+    }
+    return false;
+}
+
+// The nearest possible feature test that decides whether block TARGET runs, or -1. When only several of them
+// together decide, the nearest one.
+static int testBefore(const Fn &f, int target) {
+    if (!f.blocks[target].soft)
+        return -1;
+    int entry = 0, nearest = -1, tries = 0;
+    for (size_t b = 0; b < f.blocks.size(); b++)
+        if (f.blocks[b].a == f.a)
+            entry = (int)b;
+    vector<char> seen(f.blocks.size());
+    vector<int> back{target};
+    seen[target] = 1;
+    for (size_t k = 0; k < back.size(); k++)
+        for (int p : f.blocks[back[k]].prev) {
+            if (seen[p])
+                continue;
+            seen[p] = 1;
+            back.push_back(p);
+            if (!f.blocks[p].maybe)
+                continue;
+            if (nearest < 0)
+                nearest = p;
+            if (tries++ < 100 && decides(f, entry, p, target))
+                return p;
+        }
+    return nearest;
+}
+
+// The same for the place where F calls TO or takes its address. -1 as well when one such place has no test.
+static int testBeforeUse(const Fn &f, u32 to) {
+    int found = -1;
+    for (auto *uses : {&f.calls, &f.ptrs, &f.data})
+        for (auto &[block, target] : *uses) {
+            if (target != to || block < 0 || f.blocks[block].guard)
+                continue;
+            auto &b = f.blocks[block];
+            bool leaves = b.maybe && b.code.back().op == Op::Jcc && b.code.back().tgt == to;
+            int t = leaves ? block : testBefore(f, block);
+            if (t < 0)
+                return -1;
+            if (found < 0)
+                found = t;
+        }
+    return found;
+}
+
+static Possible possible(const Analysis &a, const Fn &f, int block) {
+    auto &code = f.blocks[block].code;
+    Possible p{code.back().rva, f.a, code.back().op == Op::Jcc ? "" : "switch"};
+    for (size_t k = code.size() - 1; code.back().op == Op::Jcc && k-- > 0;)
+        if (code[k].wf) {
+            p.test = disassemble(a, code[k].rva);
+            break;
+        }
+    return p;
+}
+
+// An undecided result: name the branches on the way that may be the check, the nearest first
+static void possibleChecks(const Analysis &a, const Fn &f, Finding &d) {
+    constexpr size_t limit = 2;
+    for (size_t b = 0; b < f.blocks.size(); b++)
+        for (auto &x : f.blocks[b].code)
+            if (x.rva == d.at && d.maybe.empty())
+                if (int t = testBefore(f, (int)b); t >= 0)
+                    d.maybe.push_back(possible(a, f, t));
+    std::set<u32> seen{f.a};
+    for (u32 to = f.a, up = f.from; d.maybe.size() < limit && up && seen.insert(up).second;) {
+        u32 next = 0;
+        if (auto it = a.indexOf.find(up); it != a.indexOf.end()) {
+            auto &g = a.functions[it->second];
+            if (int t = testBeforeUse(g, to); t >= 0)
+                d.maybe.push_back(possible(a, g, t));
+            next = g.from;
+        } else if (auto table = a.nodeFrom.find(up); table != a.nodeFrom.end())
+            next = table->second;
+        to = up;
+        up = next;
+    }
+}
+
 FileReport checkFile(const std::filesystem::path &path, const string &name, IsaSet has) {
     FileReport r;
     r.name = name;
@@ -249,6 +353,8 @@ FileReport checkFile(const std::filesystem::path &path, const string &name, IsaS
                 d.path = callPath(a, *f, false, &d.check);
         } else if (level >= 2)
             d.path = callPath(a, *f, a.asksCpu && f->plain && alarm, nullptr);
+        if (d.result == Result::Undecided && level >= 2)
+            possibleChecks(a, *f, d);
         if (d.result == Result::NoCheck)
             r.noCheck |= d.isas;
         if (d.result == Result::Undecided)

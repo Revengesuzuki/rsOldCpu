@@ -139,7 +139,8 @@ bool Analysis::decode(u32 r, Ins &o) {
 }
 
 void Analysis::readDirectories() {
-    // imports
+    // imports; a damaged table can point at itself, but no file has more entries than it has room for
+    size_t entries = 0;
     auto imports = [&](u32 r, bool delay) {
         for (u32 k = 0; r && k < 4000; k++) {
             u32 ilt, nm, iat;
@@ -158,6 +159,8 @@ void Analysis::readDirectories() {
                 u64 v;
                 if (!image.rd(ilt + j * 8, v) || !v)
                     break;
+                if (++entries > image.f.size() / 8)
+                    return;
                 if (!systemModule(image.str(nm)))
                     otherModules.insert(iat + j * 8);
                 imports_[iat + j * 8] =
@@ -175,13 +178,16 @@ void Analysis::readDirectories() {
             for (u32 k = 0; k < nn; k++) {
                 u32 n, a;
                 u16 o;
-                if (image.rd(an + k * 4, n) && image.rd(ao + k * 2, o) && image.rd(af + o * 4, a) &&
-                    image.exec(a))
+                if (!image.rd(an + k * 4, n) || !image.rd(ao + k * 2, o))
+                    break;
+                if (image.rd(af + o * 4, a) && image.exec(a))
                     exports_[a] = image.str(n);
             }
             for (u32 k = 0; k < nf; k++) {
                 u32 a;
-                if (image.rd(af + k * 4, a) && image.exec(a) && !exports_.count(a))
+                if (!image.rd(af + k * 4, a))
+                    break;
+                if (image.exec(a) && !exports_.count(a))
                     exports_[a] = "ord";
             }
         }
@@ -203,6 +209,8 @@ void Analysis::readDirectories() {
                     dataPointers.insert(u32(v - image.base));
             }
         }
+        if (sz > end - r)
+            break;
         r += sz;
     }
     // pdata, chained entries go to the parent

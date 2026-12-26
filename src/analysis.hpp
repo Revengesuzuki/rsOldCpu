@@ -52,6 +52,7 @@ struct Blk {
     bool guard = false; // some answer to the CPU tests keeps it from running
     bool test = false;  // ends in a branch on CPU information
     bool soft = false;  // behind a branch that might be a feature test
+    bool maybe = false; // ends in a branch that might be a feature test
 };
 
 struct Fn {
