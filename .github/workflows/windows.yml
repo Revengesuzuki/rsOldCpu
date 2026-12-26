@@ -1,0 +1,24 @@
+name: Windows build
+# started by hand, before a release
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S . -B build -A x64
+      - run: cmake --build build --config Release --parallel
+      - run: ctest --test-dir build -C Release --output-on-failure
+      # the tool has to start on old processors too
+      - run: build\Release\rsoldcpu.exe check build\Release\rsoldcpu.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rsoldcpu
+          path: |
+            build/Release/rsoldcpu.exe
+            LICENSE
+            NOTICE
+            THIRD-PARTY.md
