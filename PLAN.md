@@ -1,12 +1,12 @@
 # rsOldCpu plan
 
-Written 25 December 2026, last updated 26 December. Status: no release code yet. Two rule sets missed the accuracy target. A third rule set is frozen and waits for the fourth set, which decides whether work on the first version starts. Measuring it has to be done by 5 January.
+Written 25 December 2026, last updated 26 December. Status: the third rule set passed the accuracy target on the fourth set (2 of 31 packages wrong, limit 3), after two rule sets had missed it. Work on the first version has started.
 
 rsOldCpu answers one question about a Windows release: will this build still start on the oldest processor you promise? It lists newer CPU instructions per function, looks for a CPU check in front of them, and compares the result with the previous release.
 
 ## Is it worth building?
 
-Not settled yet. The useful part is telling checked code from unchecked code, and the trial does not do that well enough so far. Listing instructions is already covered by other tools.
+Yes, since the fourth set. The useful part is telling checked code from unchecked code, and the trial now does that within the target. Listing instructions is already covered by other tools.
 
 | Tool | What it does | What it leaves open |
 |---|---|---|
@@ -169,6 +169,45 @@ The packages come from four lists: the 15,000 most downloaded PyPI packages, npm
 - The rules are not adjusted to this set. A crash may be fixed if the rules stay the same, and it is written down.
 - If it passes, work on the first version starts. If it fails, the result is written here and work stops.
 
+### Fourth set: result
+
+Measured and read on 26 December 2026 with the frozen rules. **Passed: 2 of 31 packages are wrong, the limit was 3.**
+
+| | Batches 9 to 12 | First extension batch | Both |
+|---|---|---|---|
+| Packages in the list | 1,080 | 379 | 1,459 |
+| x64 files measured | 4,413 | 971 | 5,384 |
+| Contain newer instructions | 1,480 | 461 | 1,941 |
+| Every use behind a check | 982 | 299 | 1,281 |
+| Undecided | 381 | 97 | 478 (25%) |
+| No caller found | 44 | 60 | 104 |
+| Alarms, files | 73 | 5 | 78 |
+| Alarms, packages | 26 | 5 | 31 |
+
+Batches 9 to 12 gave 26 packages, too few, so the first extension batch was measured before any alarm was read. 6 packages were skipped because of their size. No alarm file is named after a CPU level. The rules were not touched and no crash had to be fixed.
+
+| Right | Packages |
+|---|---|
+| POPCNT or LZCNT in library code, no check in the file | 9 |
+| Built for AVX as a whole, no check in front | 8 |
+| POPCNT in a memory allocator that runs at start-up | 6 |
+| SSSE3 or SSE4.1 without a check, four of them while the file loads or starts | 6 |
+
+| Wrong | Cause |
+|---|---|
+| A string search routine picks its AVX2 table by a flag bit that no code in the file ever sets | There is a check, and it can never choose the AVX2 code |
+| A crypto library was linked without the function that picks the fast versions | Pointer tables still name the fast code, but nothing reads those tables |
+
+What the result does not say:
+
+- 2 of 31 is 6%. With so few packages the true rate can still be as high as 19% (95% limit).
+- Some packages carry the same library, so the 31 are not fully independent. The six allocator cases have one cause.
+- One right package stops with a clear message on old CPUs, but only when its main function is called. The SSSE3 code runs earlier, while the DLL loads.
+- "Right" was judged by reading. None of these files was run under an old CPU model.
+- The undecided share went up from 17% in the third set to 25%. The stricter rules bought fewer wrong alarms with more undecided files. On earlier sets they also moved 21 packages with right alarms to undecided.
+
+Both wrong cases go into the known-answer tests of the first version.
+
 ### Why files stay undecided
 
 Development set, 39 files:
@@ -225,7 +264,7 @@ C++20, CMake, GPL-3.0-or-later. Zydis and Zycore (MIT) are the only dependencies
 
 | Until | Work |
 |---|---|
-| 5 Jan | Fourth set measured and read. Stop if it misses the pass mark. |
+| 26 Dec | Fourth set measured and read: passed |
 | 7 Jan | PE reader, decoder, function limits, CPU table, tests with known answers from MSVC, Clang and MinGW |
 | 9 Jan | Check detection, call paths, function pointers, MinGW start-up code |
 | 10 Jan | Release comparison, exit codes, Action, first working version |
