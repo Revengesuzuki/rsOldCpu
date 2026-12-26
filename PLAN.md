@@ -244,6 +244,22 @@ The small test program with known answers now gives the expected result for all 
 - A check for the wrong feature, such as testing SSE4.1 and then using AVX, still counts as a check.
 - The compiler runtime is recognised by six fingerprints taken from these files. Other compiler versions need their own.
 
+## Undecided files after 0.1.0
+
+### Development set and the rule for the decision, written before it was downloaded
+
+Written on 26 December 2026, 16:57 (UTC+3). In the fourth set 25% of the files with newer instructions stayed undecided. The question is whether a change to the rules can lower that enough to pay for a fifth blind set.
+
+- The set has 420 packages: 200 from the 15,000 most downloaded PyPI packages, 60 from npm, 80 from NuGet and 80 from conda-forge, drawn with seed 20261227. Archives go up to 80 MB and files up to 60 MB. SHA-256 of the list: `379986f18d63b70884f0fa18a59e7f32a92abeab9d237ab102668210a6793bc1`. Some packages may have been measured before, because the older lists are not kept. Nothing from this set can be part of a blind set.
+- Undecided files are counted by package. Each package with undecided files weighs 1, split evenly among those files.
+- The reason the program prints is counted for all of them. For the cause, 40 of the packages are picked at random (seed 5), with one undecided file each. Its first undecided function is read: the path to it, every test on that path, and whether the code is checked, unchecked or not settled. With fewer than 40 packages all are read.
+- A rule change is worth a fifth set only if all of this holds:
+  1. One change settles at least 20% of the undecided weight. That would bring 25% down to 20%.
+  2. At least 20 packages with a newly settled file are read, and at least 95% of them are right. Not settled by reading counts as wrong.
+  3. No alarm of this set gets lost and no known answer changes.
+- If one of the three fails, the rules stay as they are and the reason is written here. The decision is made by 5 January.
+- A fifth set would have the pass mark of the fourth, at least 30 packages with an alarm and at most 3 of them wrong, and its undecided share would have to be below 25%.
+
 ## First version (by 10 January)
 
     rsoldcpu check app.exe plugin.dll --cpu nehalem
