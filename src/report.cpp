@@ -124,6 +124,11 @@ FileReport checkFile(const std::filesystem::path &path, const string &name, IsaS
         return r;
     }
     a.run();
+    if (a.tangled) {
+        r.verdict = Verdict::NotChecked;
+        r.why = "no unwind table, and its functions cannot be told apart";
+        return r;
+    }
 
     u64 listed = 0, decoded = 0;
     for (auto &p : a.pdata)

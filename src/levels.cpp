@@ -89,10 +89,14 @@ void Analysis::run() {
     ZydisDecoderInit(&decoder, ZYDIS_MACHINE_MODE_LONG_64, ZYDIS_STACK_WIDTH_64);
     readDirectories();
     buildPending();
+    if (tangled)
+        return;
     cutDeadCalls();
     dropJunk();
     noteRuntimePow();
     findInitialisers();
+    if (tangled)
+        return;
     collectGlobals();
     trackAll();
     asksCpu = ownCpuCheck();
@@ -107,7 +111,24 @@ void Analysis::buildPending() {
         u32 a = *todo.begin();
         todo.erase(todo.begin());
         buildFunction(a);
+        if (overlapping()) {
+            tangled = true;
+            todo.clear();
+        }
     }
+}
+
+// Without an unwind table nobody knows where a function ends, and each one may be read into the next.
+// Of 2,197 files the densest had 0.35 instructions in a byte of code.
+bool Analysis::overlapping() {
+    if (functions.empty())
+        return false;
+    farthest = std::max(farthest, functions.back().b);
+    u64 bytes = 0;
+    for (auto &z : image.s)
+        if (z.x && farthest > z.va)
+            bytes += std::min(farthest - z.va, z.rsz);
+    return instructions > 1000000 + bytes / 2;
 }
 
 // pow() of the Microsoft runtime runs one AVX move without a check, only for a signalling NaN. It is

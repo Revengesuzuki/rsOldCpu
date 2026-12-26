@@ -100,6 +100,7 @@ struct Analysis {
     bool asksCpu = false;        // the program itself asks about the CPU
     bool runtimePow = false;     // has pow() of the Microsoft runtime
     u64 badDecodes = 0, instructions = 0;
+    bool tangled = false; // functions overlap so much that the analysis gave up
 
     void run(); // set image and allow first
     bool stopsPolitely();
@@ -129,6 +130,7 @@ struct Analysis {
     std::map<u32, int> nodeLevel;
     vector<vector<std::pair<bool, u32>>> queue = vector<vector<std::pair<bool, u32>>>(5);
     bool asksOther = false, changed = false, again = false, alias = false;
+    u32 farthest = 0; // end of the code read so far
 
     // disasm.cpp
     static bool systemModule(string s);
@@ -170,6 +172,7 @@ struct Analysis {
     void guards(Fn &f, vector<char> &test, int entry);
     void solve(Fn &f, vector<char> &test, int entry, vector<char> &out);
     void buildPending();
+    bool overlapping();
     void noteRuntimePow();
     void findInitialisers();
     void collectGlobals();
