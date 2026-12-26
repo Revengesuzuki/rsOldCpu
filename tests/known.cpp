@@ -39,7 +39,7 @@ int main(int argc, char **argv) {
                 {8, "avx_unread", Result::NoCheck}, // wrong, a known gap: this code can never run
                 {9, "avx_option", Result::NoCheck}, // wrong as well: no code sets the option that picks it
                 {10, "start value", Result::NoCheck}};
-    FileReport r = checkFile(argv[1], "test", has);
+    FileReport r = checkFile(argv[1], "test", has, true);
     Analysis a;
     a.allow = has;
     std::ifstream in(argv[1], std::ios::binary);
@@ -89,7 +89,7 @@ int main(int argc, char **argv) {
         printf("the file has to raise an alarm for AVX\n");
         bad = 1;
     }
-    FileReport newer = checkFile(argv[1], "test", findCpu("haswell")->has);
+    FileReport newer = checkFile(argv[1], "test", findCpu("haswell")->has, true);
     if (newer.verdict != Verdict::Nothing) {
         printf("nothing in it is newer than Haswell\n");
         bad = 1;

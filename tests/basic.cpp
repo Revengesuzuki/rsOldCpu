@@ -52,9 +52,8 @@ int main() {
 
     Image i;
     CHECK(!i.load({}) && i.kind == Image::Kind::NotPe);
-    CHECK(!Image().load(pe(0x14c, 0x10b)));
     i = {};
-    CHECK(!i.load(pe(0x14c, 0x10b)) && i.kind == Image::Kind::X86);
+    CHECK(i.load(pe(0x14c, 0x10b)) && i.kind == Image::Kind::X86 && i.step == 4);
     i = {};
     CHECK(!i.load(pe(0xaa64, 0x20b)) && i.kind == Image::Kind::Arm64);
     i = {};
