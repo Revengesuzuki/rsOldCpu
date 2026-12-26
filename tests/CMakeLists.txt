@@ -17,7 +17,7 @@ if(WIN32)
     endif()
     add_test(NAME ${p} COMMAND known $<TARGET_FILE:${p}> ${p})
     # the program itself must find the same problem in the test program
-    add_test(NAME ${p}_exit COMMAND rsoldcpu check $<TARGET_FILE:${p}>)
+    add_test(NAME ${p}_exit COMMAND rsoldcpu check --x86 $<TARGET_FILE:${p}>)
     set_tests_properties(${p}_exit PROPERTIES WILL_FAIL TRUE)
   endforeach()
   return()
