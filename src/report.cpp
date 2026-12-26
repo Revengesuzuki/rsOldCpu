@@ -1,0 +1,265 @@
+#include "report.hpp"
+#include <algorithm>
+#include <cctype>
+#include <fstream>
+#include <regex>
+
+const char *resultName(Result r) {
+    switch (r) {
+    case Result::NoCheck:
+        return "no check found";
+    case Result::Undecided:
+        return "undecided";
+    case Result::CheckFound:
+        return "check found";
+    case Result::NoCaller:
+        return "no caller found";
+    }
+    return "";
+}
+
+bool namedAfterCpu(const string &path) {
+    static const std::regex r(
+        "avx|sse4|ssse3|_v[234]\\b|shani|aesni|clmul|bmi|haswell|skylake|sandybridge|ivybridge|"
+        "icelake|alderlake|cannonlake|cascadelake|cooperlake|sapphire|nehalem|zen[0-9]|piledriver",
+        std::regex::icase);
+    return std::regex_search(path, r);
+}
+
+static string hex(u32 v) {
+    char t[20];
+    snprintf(t, sizeof t, "%x", v);
+    return t;
+}
+
+static string disassemble(const Analysis &a, u32 rva) {
+    ZydisDisassembledInstruction i;
+    for (u32 n : {15u, 8u, 5u, 3u}) // the section may end right behind the instruction
+        if (const u8 *p = a.image.at(rva, n))
+            if (ZYAN_SUCCESS(ZydisDisassembleIntel(ZYDIS_MACHINE_MODE_LONG_64, a.image.base + rva, p, n, &i)))
+                return i.text;
+    return "";
+}
+
+// A processor lacks these sets, so nothing about them has to be explained twice: BMI1 and BMI2 count as one,
+// as they did when the rules were measured.
+static int group(int isa) {
+    return isa == BMI2 ? BMI1 : isa;
+}
+
+namespace {
+struct Use { // of one instruction set in one function
+    int level = -4;
+    bool open = false;
+};
+constexpr int unreadTable = -2, exportOnly = -1, exportNamed = -3;
+} // namespace
+
+static string label(const Analysis &a, u32 rva) {
+    auto it = a.indexOf.find(rva);
+    if (it == a.indexOf.end())
+        return hex(rva);
+    const string &n = a.functions[it->second].name;
+    return hex(rva) + (n.empty() || n == "ord" ? "" : " " + n) +
+           (a.initialisers.count(rva) ? " (initialiser)" : "");
+}
+
+// Who calls it, up to start-up or the first caller nobody calls. With CHECK, stop at the branch that guards
+// it.
+static vector<string> callPath(const Analysis &a, const Fn &f, bool plain, u32 *check) {
+    vector<string> path{label(a, f.a)};
+    std::set<u32> seen{f.a};
+    for (const Fn *g = &f;;) {
+        u32 up = plain ? g->plainFrom : g->from;
+        if (!up)
+            break;
+        if (!a.indexOf.count(up)) { // a pointer table
+            path.push_back("table " + hex(up));
+            auto it = a.nodeFrom.find(up);
+            if (it == a.nodeFrom.end() || !a.indexOf.count(it->second))
+                break;
+            up = it->second;
+        }
+        if (!seen.insert(up).second)
+            break;
+        g = &a.functions[a.indexOf.at(up)];
+        path.push_back(label(a, up));
+        if (check && g->level != 1) {
+            for (auto &b : g->blocks)
+                if (b.test && !*check)
+                    *check = b.code.back().rva;
+            break;
+        }
+    }
+    std::reverse(path.begin(), path.end());
+    return path;
+}
+
+FileReport checkFile(const std::filesystem::path &path, const string &name, IsaSet has) {
+    FileReport r;
+    r.name = name;
+    r.named = namedAfterCpu(name);
+    std::ifstream in(path, std::ios::binary);
+    vector<u8> bytes{std::istreambuf_iterator<char>(in), {}};
+    if (!in.good() && !in.eof()) {
+        r.why = "cannot be read";
+        return r;
+    }
+    Analysis a;
+    a.allow = has;
+    if (!a.image.load(std::move(bytes))) {
+        using K = Image::Kind;
+        r.verdict = a.image.kind == K::Broken ? Verdict::Broken : Verdict::NotChecked;
+        r.why = a.image.kind == K::Broken  ? "damaged PE file"
+                : a.image.kind == K::NotPe ? "not a Windows program"
+                : a.image.kind == K::X86   ? "32-bit x86"
+                : a.image.kind == K::Arm64 ? "ARM64"
+                                           : "another processor type";
+        return r;
+    }
+    if (a.image.managed() || a.image.readyToRun()) {
+        r.verdict = Verdict::NotChecked;
+        r.why = a.image.readyToRun() ? ".NET code compiled ahead, the .NET runtime checks it before use"
+                                     : ".NET code only, compiled on the user's machine";
+        return r;
+    }
+    a.run();
+
+    u64 listed = 0, decoded = 0;
+    for (auto &p : a.pdata)
+        listed += p.second - p.first;
+    for (auto &f : a.functions) {
+        r.unresolved += f.unresolved;
+        for (auto &b : f.blocks)
+            for (auto &x : b.code)
+                if (a.inPdata(x.rva))
+                    decoded += x.len;
+    }
+    r.functions = a.functions.size();
+    r.decoded = listed ? std::min(100.0, 100.0 * decoded / listed) : 0;
+
+    // level of each instruction set in each function: that of its best reached use
+    vector<std::pair<const Fn *, std::map<int, Use>>> uses;
+    std::map<int, std::pair<int, int>> count; // set: functions reached without a check, functions behind one
+    bool any = false, checked = false, exported = false, loose = false;
+    for (auto &f : a.functions) {
+        if (!a.newer(f))
+            continue;
+        std::map<int, Use> best;
+        for (auto &b : f.blocks)
+            for (auto &x : b.code) {
+                if (!x.isa || has >> x.isa & 1)
+                    continue;
+                if (noteOnly(x.isa)) {
+                    r.notes |= 1u << x.isa;
+                    continue;
+                }
+                int l = b.guard ? 1 : f.level;
+                if (!l)
+                    l = f.exported ? (f.named ? exportNamed : exportOnly) : f.unreadTable ? unreadTable : 0;
+                Use &u = best[group(x.isa)];
+                u.level = std::max(u.level, l);
+                u.open |= f.level == 4 && (f.plain || f.steps >= 2) && !b.soft && !(f.isas >> AVX512 & 1);
+            }
+        for (auto &[isa, u] : best) {
+            if (u.level >= 2)
+                count[isa].first++, loose = true;
+            if (u.level == 1)
+                count[isa].second++, checked = true;
+            exported |= u.level == exportOnly || u.level == exportNamed;
+            any = true;
+        }
+        if (!best.empty())
+            uses.push_back({&f, std::move(best)});
+    }
+    if (a.runtimePow)
+        r.remarks.push_back(
+            "pow() of the Microsoft runtime runs one AVX move without a check, only for a signalling NaN");
+    if (r.notes)
+        r.remarks.push_back("also uses " + isaNames(r.notes) + ", which is not judged");
+    bool polite = loose && a.stopsPolitely();
+    // The standard library checks before its own vector code. A few unchecked uses of the same instruction
+    // set are then more likely checks that the analysis lost.
+    auto clear = [&](int isa) { return 2 * count[isa].first > count[isa].second; };
+
+    for (auto &[f, best] : uses) {
+        Finding d;
+        d.rva = f->a;
+        d.name = f->name == "ord" ? "" : f->name;
+        int level = -4;
+        IsaSet alarm = 0, all = 0;
+        for (auto &[isa, u] : best) {
+            all |= 1u << isa;
+            level = std::max(level, u.level);
+            if (!polite && (a.asksCpu ? u.open : u.level >= 2 && clear(isa)))
+                alarm |= 1u << isa;
+        }
+        d.isas = alarm ? alarm : all;
+        if (alarm) {
+            d.result = Result::NoCheck;
+            d.why = level == 4   ? "runs at start-up"
+                    : level == 3 ? "called from an exported function"
+                                 : "called through a pointer";
+        } else if (level >= 2) {
+            d.result = Result::Undecided;
+            d.why = polite       ? "the program says it stops on an old processor"
+                    : !a.asksCpu ? "other uses in this file are checked"
+                    : level == 4 ? "reached from start-up, but a check on the way may have been missed"
+                    : level == 3 ? "reached from an export, whose caller may check"
+                                 : "reached through a pointer, which a check may have set";
+        } else if (level == 1) {
+            d.result = Result::CheckFound;
+        } else if (level == exportOnly || level == exportNamed) {
+            d.result = Result::Undecided;
+            d.why = level == exportNamed ? "only exported, and its name says which processor it is for"
+                                         : "only exported, so the caller has to check";
+        } else {
+            d.why =
+                level == unreadTable ? "only in a table that nothing reads" : "nothing in the file calls it";
+        }
+        // BMI2 hides behind BMI1 in the counting above
+        for (auto &b : f->blocks)
+            for (auto &x : b.code) {
+                if (!x.isa || has >> x.isa & 1 || noteOnly(x.isa) || !(d.isas >> group(x.isa) & 1))
+                    continue;
+                bool here = d.result == Result::CheckFound || !b.guard;
+                if (here && (!d.at || x.rva < d.at))
+                    d.at = x.rva;
+            }
+        if (d.isas >> BMI1 & 1) {
+            IsaSet real = 0;
+            for (auto &b : f->blocks)
+                for (auto &x : b.code)
+                    if (x.isa == BMI1 || x.isa == BMI2)
+                        real |= 1u << x.isa;
+            d.isas = (d.isas & ~(1u << BMI1)) | (real & ~has);
+        }
+        if (d.at)
+            d.text = disassemble(a, d.at);
+        if (d.result == Result::CheckFound) {
+            for (auto &b : f->blocks)
+                if (b.test && !d.check && f->level != 1)
+                    d.check = b.code.back().rva;
+            if (f->level == 1)
+                d.path = callPath(a, *f, false, &d.check);
+        } else if (level >= 2)
+            d.path = callPath(a, *f, a.asksCpu && f->plain && alarm, nullptr);
+        if (d.result == Result::NoCheck)
+            r.noCheck |= d.isas;
+        if (d.result == Result::Undecided)
+            r.undecided |= d.isas;
+        r.findings.push_back(std::move(d));
+    }
+    std::stable_sort(r.findings.begin(), r.findings.end(),
+                     [](auto &x, auto &y) { return x.result < y.result; });
+
+    if (!any)
+        r.verdict = Verdict::Nothing;
+    else if (r.noCheck)
+        r.verdict = Verdict::Alarm;
+    else if (loose || exported)
+        r.verdict = Verdict::Undecided;
+    else
+        r.verdict = checked ? Verdict::Checked : Verdict::NoCaller;
+    return r;
+}

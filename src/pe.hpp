@@ -1,0 +1,50 @@
+// A PE file as it lies on disk, read by relative virtual address
+#pragma once
+#include <cstdint>
+#include <cstring>
+#include <string>
+#include <vector>
+
+using u8 = uint8_t;
+using u16 = uint16_t;
+using u32 = uint32_t;
+using u64 = uint64_t;
+using i64 = int64_t;
+using std::string;
+using std::vector;
+
+struct Section {
+    string name;
+    u32 va, vsz, raw, rsz;
+    bool x, w;
+};
+
+struct Image {
+    vector<u8> f;
+    vector<Section> s;
+    u32 ep = 0, size = 0;
+    u64 base = 0;
+    u32 dir[16][2]{};
+    enum class Kind { Broken, NotPe, X64, X86, Arm64, Other } kind = Kind::Broken;
+
+    // Reads the headers. False unless the file is an x64 program or library.
+    bool load(vector<u8> bytes);
+    const Section *sec(u32 rva) const;
+    bool exec(u32 rva) const;
+    // N bytes of file content at RVA, or null
+    const u8 *at(u32 rva, u32 n) const;
+    string str(u32 rva) const;
+    // .NET files: only intermediate code, or also code compiled ahead that the runtime checks before use
+    bool managed() const { return dir[14][0] && flags & 1; }
+    bool readyToRun() const { return dir[14][0] && native; }
+    template <class T> bool rd(u32 rva, T &o) const {
+        const u8 *p = at(rva, sizeof(T));
+        if (!p)
+            return false;
+        memcpy(&o, p, sizeof(T));
+        return true;
+    }
+
+  private:
+    u32 flags = 0, native = 0; // from the .NET header
+};

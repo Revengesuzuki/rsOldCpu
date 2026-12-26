@@ -1,0 +1,272 @@
+// rsOldCpu: does a Windows release still start on the oldest processor you promise?
+#include "report.hpp"
+#include <algorithm>
+#include <atomic>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <thread>
+namespace fs = std::filesystem;
+
+static const char usage[] =
+    "rsoldcpu check FILE_OR_FOLDER... [options]\n"
+    "rsoldcpu cpus\n"
+    "\n"
+    "Lists code that needs a newer processor than the oldest one you support, and says whether a CPU check\n"
+    "stands in front of it. Reads the files and never runs them.\n"
+    "\n"
+    "  --cpu NAME     oldest processor, see 'rsoldcpu cpus' (default: windows10)\n"
+    "  --old PATH     previous release; only what it did not have counts as a problem\n"
+    "  --all          also list functions behind a check and functions without a caller\n"
+    "  --strict       files named after a processor or instruction set count as problems too\n"
+    "  --jobs N       files checked at the same time (default: 2)\n"
+    "\n"
+    "Exit code: 0 no problem found, 1 problem found, 2 something could not be checked.\n"
+    "'undecided' is not a pass: read those lines.\n";
+
+struct Input {
+    fs::path path;
+    string name;
+};
+
+static string utf8(const fs::path &p) {
+    auto s = p.generic_u8string();
+    return string(s.begin(), s.end());
+}
+
+static bool program(const fs::path &p) {
+    string e = utf8(p.extension());
+    for (char &c : e)
+        c = (char)tolower((unsigned char)c);
+    for (const char *k : {".exe", ".dll", ".pyd", ".node", ".ocx", ".cpl", ".scr", ".ax", ".drv"})
+        if (e == k)
+            return true;
+    return false;
+}
+
+static bool collect(const string &arg, vector<Input> &out) {
+    std::error_code e;
+    fs::path p(std::u8string(arg.begin(), arg.end()));
+    if (fs::is_regular_file(p, e)) {
+        out.push_back({p, utf8(p.filename())});
+        return true;
+    }
+    if (!fs::is_directory(p, e))
+        return false;
+    vector<Input> found;
+    fs::recursive_directory_iterator it(p, e), end;
+    for (; !e && it != end; it.increment(e))
+        if (std::error_code f; it->is_regular_file(f) && program(it->path()))
+            found.push_back({it->path(), utf8(it->path().lexically_relative(p))});
+    std::sort(found.begin(), found.end(), [](auto &x, auto &y) { return x.name < y.name; });
+    out.insert(out.end(), found.begin(), found.end());
+    return !e;
+}
+
+static vector<FileReport> checkAll(const vector<Input> &in, IsaSet has, unsigned jobs) {
+    vector<FileReport> out(in.size());
+    std::atomic<size_t> next = 0;
+    vector<std::thread> pool;
+    for (unsigned k = 0; k < std::min<size_t>(jobs, in.size()); k++)
+        pool.emplace_back([&] {
+            for (size_t i; (i = next++) < in.size();)
+                try {
+                    out[i] = checkFile(in[i].path, in[i].name, has);
+                } catch (const std::exception &e) {
+                    out[i] = {};
+                    out[i].name = in[i].name;
+                    out[i].why = string("failed: ") + e.what();
+                }
+        });
+    for (auto &t : pool)
+        t.join();
+    return out;
+}
+
+static void print(const FileReport &r, const FileReport *old, bool all) {
+    printf("%s\n", r.name.c_str());
+    if (r.verdict == Verdict::NotChecked || r.verdict == Verdict::Broken) {
+        printf("  not checked: %s\n", r.why.c_str());
+        return;
+    }
+    int hidden = 0, shown = 0;
+    constexpr int limit = 20;
+    for (auto &d : r.findings) {
+        bool quiet = d.result == Result::CheckFound || d.result == Result::NoCaller;
+        if (!all && (quiet || shown >= limit)) {
+            hidden += !quiet;
+            continue;
+        }
+        shown++;
+        IsaSet before =
+            old ? (d.result == Result::NoCheck ? old->noCheck : old->noCheck | old->undecided) : 0;
+        printf("  %-15s %s  function %x%s%s%s\n", resultName(d.result), isaNames(d.isas).c_str(), d.rva,
+               d.name.empty() ? "" : " ", d.name.c_str(),
+               old && !quiet ? (d.isas & ~before ? "  [new]" : "  [as before]") : "");
+        if (!d.why.empty())
+            printf("      %s\n", d.why.c_str());
+        if (d.at)
+            printf("      first at %x: %s\n", d.at, d.text.c_str());
+        if (d.path.size() > 1) {
+            printf("      path:");
+            for (size_t k = 0; k < d.path.size(); k++)
+                printf("%s %s", k ? " ->" : "", d.path[k].c_str());
+            printf("\n");
+        }
+        if (d.check)
+            printf("      check: branch at %x\n", d.check);
+    }
+    if (hidden)
+        printf("  ... and %d more, see --all\n", hidden);
+    size_t behind = 0, unused = 0;
+    for (auto &d : r.findings) {
+        behind += d.result == Result::CheckFound;
+        unused += d.result == Result::NoCaller;
+    }
+    if (r.findings.empty())
+        printf("  nothing newer found\n");
+    else if (!all && (behind || unused))
+        printf("  %zu functions behind a check, %zu without a caller\n", behind, unused);
+    for (auto &m : r.remarks)
+        printf("  note: %s\n", m.c_str());
+    if (r.named && (r.noCheck || r.undecided))
+        printf("  note: the name says which processor this file is for, so its loader has to check\n");
+    printf("  decoded %.1f%% of the listed code, %zu functions", r.decoded, r.functions);
+    if (r.unresolved)
+        printf(", %zu with a jump table that could not be followed", r.unresolved);
+    printf("\n");
+}
+
+static int fail(const string &m) {
+    fprintf(stderr, "rsoldcpu: %s\n", m.c_str());
+    return 2;
+}
+
+static int run(vector<string> args) {
+    if (args.empty() || args[0] == "--help" || args[0] == "-h" || args[0] == "help") {
+        fputs(usage, args.empty() ? stderr : stdout);
+        return args.empty() ? 2 : 0;
+    }
+    if (args[0] == "--version") {
+        puts("rsoldcpu " RSOLDCPU_VERSION "\nCopyright (C) 2026 Revengesuzuki\n"
+             "https://github.com/Revengesuzuki/rsOldCpu\n"
+             "Free software under the GNU GPL, version 3 or later, without any warranty. See LICENSE and "
+             "NOTICE.\n"
+             "Contains Zydis and Zycore, MIT License, see THIRD-PARTY.md.");
+        return 0;
+    }
+    if (args[0] == "cpus") {
+        for (auto &c : cpus())
+            printf("%-15s %s\n%-15s   %s\n", c.name, c.note, "",
+                   c.has ? isaNames(c.has).c_str() : "nothing newer");
+        return 0;
+    }
+    if (args[0] != "check")
+        return fail("unknown command '" + args[0] + "', see rsoldcpu --help");
+    vector<string> paths;
+    string cpu = "windows10", old;
+    bool all = false, strict = false;
+    unsigned jobs = 2;
+    for (size_t k = 1; k < args.size(); k++) {
+        const string &a = args[k];
+        auto value = [&](string &out) {
+            if (k + 1 >= args.size())
+                return false;
+            out = args[++k];
+            return true;
+        };
+        string n;
+        if (a == "--all")
+            all = true;
+        else if (a == "--strict")
+            strict = true;
+        else if (a == "--cpu" || a == "--old") {
+            if (!value(a == "--cpu" ? cpu : old))
+                return fail(a + " needs a value");
+        } else if (a == "--jobs") {
+            if (!value(n) || (jobs = (unsigned)strtoul(n.c_str(), nullptr, 10)) == 0 || jobs > 64)
+                return fail("--jobs needs a number from 1 to 64");
+        } else if (a.size() > 1 && a[0] == '-')
+            return fail("unknown option '" + a + "'");
+        else
+            paths.push_back(a);
+    }
+    const Cpu *c = findCpu(cpu);
+    if (!c)
+        return fail("unknown processor '" + cpu + "', see rsoldcpu cpus");
+    if (paths.empty())
+        return fail("no file or folder given");
+    vector<Input> files, before;
+    for (auto &p : paths)
+        if (!collect(p, files))
+            return fail("cannot read '" + p + "'");
+    if (!old.empty() && !collect(old, before))
+        return fail("cannot read '" + old + "'");
+    if (files.empty())
+        return fail("no Windows programs in there");
+
+    auto now = checkAll(files, c->has, jobs), then = checkAll(before, c->has, jobs);
+    // one file against one file may have been renamed
+    bool pair = files.size() == 1 && before.size() == 1;
+    std::map<Verdict, int> count;
+    int problems = 0, named = 0, same = 0, unread = 0;
+    bool lost = false;
+    for (auto &r : now) {
+        const FileReport *o = nullptr;
+        for (auto &t : then)
+            if (pair || t.name == r.name)
+                o = &t;
+        if (!old.empty() && o && (o->verdict == Verdict::NotChecked || o->verdict == Verdict::Broken)) {
+            r.remarks.push_back("the previous file could not be checked: " + o->why);
+            o = nullptr;
+        }
+        FileReport none;
+        if (!old.empty() && !o)
+            o = &none;
+        print(r, o, all);
+        count[r.verdict]++;
+        lost |= r.verdict == Verdict::Broken;
+        unread += r.verdict == Verdict::NotChecked || r.verdict == Verdict::Broken;
+        if (r.verdict == Verdict::Alarm) {
+            if (r.named && !strict)
+                named++;
+            else if (o && !(r.noCheck & ~o->noCheck))
+                same++;
+            else
+                problems++;
+        }
+    }
+    printf("\nOldest processor: %s. %zu files: %d with code that has no check, %d undecided, %d with checks "
+           "only, "
+           "%d with nothing newer",
+           c->name, now.size(), problems, count[Verdict::Undecided], count[Verdict::Checked],
+           count[Verdict::Nothing]);
+    if (count[Verdict::NoCaller])
+        printf(", %d where nothing calls the newer code", count[Verdict::NoCaller]);
+    if (named)
+        printf(", %d named after a processor", named);
+    if (same)
+        printf(", %d as in the previous release", same);
+    if (unread)
+        printf(", %d not checked", unread);
+    printf(".\n");
+    if (problems)
+        return 1;
+    return lost || unread == (int)now.size() ? 2 : 0;
+}
+
+#ifdef _WIN32
+int wmain(int argc, wchar_t **argv) {
+    vector<string> args;
+    for (int k = 1; k < argc; k++)
+        args.push_back(utf8(fs::path(argv[k])));
+#else
+int main(int argc, char **argv) {
+    vector<string> args(argv + 1, argv + argc);
+#endif
+    try {
+        return run(args);
+    } catch (const std::exception &e) {
+        return fail(e.what());
+    }
+}

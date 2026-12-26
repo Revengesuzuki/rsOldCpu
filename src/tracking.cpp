@@ -1,0 +1,906 @@
+// Follows CPU information through the code: registers, stack, globals, arguments, return values
+#include "analysis.hpp"
+#include <algorithm>
+
+// One pass over one function. Colours say where a value comes from: 1 CPUID or a CPU flag, 2 4 8 16 whatever
+// argument 1 to 4 holds, 32 memory an argument points to, 64 address of another module's variable, 128 a
+// value that another module gave.
+struct Walk {
+    Analysis &A;
+    Fn &f;
+    std::map<u32, std::set<i64>>::iterator am;
+    std::unordered_map<i64, u8> stk;  // colours on the stack
+    std::unordered_map<i64, Val> stv; // values on the stack
+    vector<char> tb, tb0;             // blocks that end in a CPU test; tb0 without colours of arguments
+    std::set<std::pair<int, u32>> refs;
+    std::set<u32> sel, selD; // functions and tables picked with a CPU value
+    u8 real = 1 | 32;        // colours that carry CPU information here
+    u8 rc = 0;               // colours of the return value
+    bool fgn = false;        // tests a value of another module
+    int k = 0;               // the current block, the state in it, last round
+    State s;
+    bool fin = false;
+
+    Walk(Analysis &, Fn &);
+    void run(bool rec);
+    State block(int block, State state, bool last);
+    void instruction(const Ins &x);
+    void call(const Ins &x, bool ha, Val a);
+    void write(const Ins &x, bool ha, Val a, Val sv, u8 c);
+    void select(const Ins &x, bool ha, Val a, u8 c);
+    void branch();
+    bool address(const Ins &x, Val &o);
+    void pickTable(i64 v);
+    void refer(Val v);
+    u8 load(Val a);
+    void store(Val a, u8 c);
+    void pass(u32 t);
+    u8 returned(u32 t);
+};
+
+int Analysis::argIndex(int q) {
+    return q == 1 ? 0 : q == 2 ? 1 : q == 8 ? 2 : q == 9 ? 3 : -1;
+}
+
+bool Analysis::otherModuleThunk(u32 t) {
+    auto it = indexOf.find(t);
+    if (it == indexOf.end() || functions[it->second].blocks.empty())
+        return false;
+    auto &x = functions[it->second].blocks[0].code[0];
+    return x.op == Op::JmpIndirect && x.glob && otherModules.count(u32(x.disp));
+}
+
+u32 Analysis::nodeOf(i64 a) {
+    auto it = nodes.upper_bound(u32(a));
+    return it == nodes.begin() ? u32(a) : *--it;
+}
+
+u32 Analysis::liveArguments(Fn &f) {
+    if (f.blocks.empty())
+        return 0;
+    if (f.liveArgs & 0x10000)
+        return f.liveArgs & 0xffff;
+    u32 out = 0;
+    for (int q : {1, 2, 8, 9}) {
+        std::set<int> v;
+        vector<int> st{entry(f)};
+        bool y = false;
+        while (!st.empty() && !y && v.size() < 400) {
+            int b = st.back();
+            st.pop_back();
+            if (!v.insert(b).second)
+                continue;
+            bool k = false;
+            for (auto &x : f.blocks[b].code) {
+                u32 rd = x.rd;
+                if (x.mb == q || x.mi == q)
+                    rd |= 1u << q;
+                if (x.op == Op::Zero)
+                    rd = 0;
+                if (rd >> q & 1) {
+                    y = true;
+                    break;
+                }
+                if ((x.wr >> q & 1) || x.op == Op::Call || x.op == Op::CallIndirect) {
+                    k = true;
+                    break;
+                }
+            }
+            if (!k && !y)
+                for (int s : f.blocks[b].next)
+                    st.push_back(s);
+        }
+        if (y)
+            out |= 1u << q;
+    }
+    f.liveArgs = 0x10000 | out;
+    return out;
+}
+
+int Analysis::decided(Blk &b) {
+    alias = false;
+    auto &l = b.code.back();
+    if (l.op != Op::Jcc || b.next.size() != 2 || b.code.size() < 2)
+        return -1;
+    int ci = (int)b.code.size() - 2;
+    while (ci > 0 && !b.code[ci].wf)
+        ci--;
+    auto &c = b.code[ci];
+    i64 civ = c.iv;
+    bool known = c.imm;
+    if (!known) {
+        int g = c.src < 16 ? c.src : c.dst;
+        for (int k = ci - 1; k >= 0 && g < 16; k--)
+            if (b.code[k].wr >> g & 1) {
+                if (b.code[k].op == Op::Zero)
+                    known = true, civ = 0;
+                break;
+            }
+    }
+    if (c.mn != ZYDIS_MNEMONIC_CMP || !c.glob || !known || !c.mr || c.mw || written.count(c.disp) ||
+        cpuGlobals.count(u32(c.disp)))
+        return -1;
+    auto z = image.sec(c.disp);
+    if (!z)
+        return -1;
+    for (int k = 0; k < 16; k++) {
+        if (addressed.count(u32(c.disp - k))) {
+            alias = true;
+            return -1;
+        }
+        if (k && written.count(u32(c.disp - k)))
+            break; // another variable starts here
+    }
+    int32_t v = 0;
+    if (!image.rd(u32(c.disp), v))
+        v = 0;
+    if (relocs.count(u32(c.disp)))
+        return -1;
+    int32_t i = civ;
+    bool t;
+    switch (l.mn) {
+    case ZYDIS_MNEMONIC_JB:
+        t = (u32)v < (u32)i;
+        break;
+    case ZYDIS_MNEMONIC_JNB:
+        t = (u32)v >= (u32)i;
+        break;
+    case ZYDIS_MNEMONIC_JBE:
+        t = (u32)v <= (u32)i;
+        break;
+    case ZYDIS_MNEMONIC_JNBE:
+        t = (u32)v > (u32)i;
+        break;
+    case ZYDIS_MNEMONIC_JZ:
+        t = v == i;
+        break;
+    case ZYDIS_MNEMONIC_JNZ:
+        t = v != i;
+        break;
+    case ZYDIS_MNEMONIC_JL:
+        t = v < i;
+        break;
+    case ZYDIS_MNEMONIC_JNL:
+        t = v >= i;
+        break;
+    case ZYDIS_MNEMONIC_JLE:
+        t = v <= i;
+        break;
+    case ZYDIS_MNEMONIC_JNLE:
+        t = v > i;
+        break;
+    default:
+        return -1;
+    }
+    return t ? 1 : 0;
+}
+
+// cmp [switch], 0 with a switch that starts as 0
+bool Analysis::zeroSwitch(Blk &b) {
+    for (int k = (int)b.code.size() - 2; k >= 0; k--)
+        if (b.code[k].wf) {
+            auto &c = b.code[k];
+            int32_t v = 0;
+            image.rd(u32(c.disp), v);
+            auto &l = b.code.back();
+            return c.mn == ZYDIS_MNEMONIC_CMP && c.glob && c.w == 32 && !v && (!c.imm || !c.iv) &&
+                   (l.mn == ZYDIS_MNEMONIC_JZ || l.mn == ZYDIS_MNEMONIC_JNZ);
+        }
+    return false;
+}
+
+bool Analysis::isCpuGlobal(i64 a) {
+    for (int k = 0; k < 4; k++)
+        if (cpuGlobals.count(u32(a - k)))
+            return true;
+    return false;
+}
+
+// entry block's start may have preds; blocks are in address order so find it
+int Analysis::entry(Fn &f) {
+    for (size_t k = 0; k < f.blocks.size(); k++)
+        if (f.blocks[k].a == f.a)
+            return k;
+    return 0;
+}
+
+// a predicate: feature branches only, no stores, reads nothing but CPU flags
+bool Analysis::pure(Fn &f) {
+    for (auto &b : f.blocks)
+        for (auto &x : b.code) {
+            if (x.op == Op::CallIndirect || x.op == Op::JmpIndirect)
+                return false;
+            if (x.op == Op::Call || (x.op == Op::Jmp && !inside(f, x.tgt))) {
+                auto q = returns.find(x.tgt);
+                if (q == returns.end() || !(q->second & 1))
+                    return false;
+            }
+            if (x.mr && x.op != Op::Pop && !(x.glob && isCpuGlobal(x.disp)) && x.mb != 4)
+                return false;
+            if (x.mw && x.mb != 4)
+                return false;
+        }
+    return true;
+}
+
+u32 Analysis::clobbered(Fn &f) {
+    if (f.written)
+        return f.written;
+    // the stack cookie check runs just before RET and keeps the return value
+    if (!f.blocks.empty() && f.blocks.size() <= 5) {
+        auto &x = f.blocks[entry(f)].code[0];
+        if (x.mn == ZYDIS_MNEMONIC_CMP && x.glob && x.mr && (x.dst == 1 || x.src == 1))
+            return f.written = 1u << 1;
+    }
+    u32 m = 1;
+    for (auto &b : f.blocks)
+        for (auto &x : b.code) {
+            m |= x.wr;
+            if (x.op == Op::Cpuid)
+                m |= 15;
+            if (x.op == Op::Call || x.op == Op::CallIndirect || x.op == Op::JmpIndirect ||
+                (x.op == Op::Jmp && !inside(f, x.tgt)) || (x.op == Op::Jcc && !inside(f, x.tgt)))
+                m |= 0xf07;
+        }
+    return f.written = m;
+}
+
+bool Analysis::inside(Fn &f, u32 t) {
+    return t >= f.a && t < f.b;
+}
+
+void Analysis::spill(std::unordered_map<i64, Val> &m, i64 a, Val v) {
+    auto it = m.find(a);
+    if (it == m.end()) {
+        m[a] = v;
+        again = true;
+    } else if (!(it->second == v) && it->second.k != 9) {
+        it->second = {9, 0};
+        again = true;
+    }
+}
+
+// R2: a switch whose every change happens behind a CPU check tells the same as the check
+void Analysis::switches() {
+    for (size_t i = 0; i < globalWrites.size();) {
+        size_t j = i;
+        bool ok = false, all = true;
+        for (; j < globalWrites.size() && globalWrites[j].a == globalWrites[i].a; j++) {
+            bool g = functions[globalWrites[j].function].blocks[globalWrites[j].block].guard;
+            if (globalWrites[j].set && g)
+                ok = true;
+            else
+                all = false;
+        }
+        u32 a = globalWrites[i].a;
+        i = j;
+        if (!ok || !all || cpuGlobals.count(a))
+            continue;
+        bool al = relocs.count(a);
+        for (int k = 0; k < 16 && !al; k++) {
+            al = addressed.count(a - k);
+            if (k && written.count(a - k))
+                break;
+        }
+        if (!al)
+            addCpuGlobal(a);
+    }
+}
+
+void Analysis::addCpuGlobal(i64 a) {
+    if (a <= 0 || a > image.size)
+        return;
+    if (relocs.count(a) && false)
+        return;
+    if (cpuGlobals.insert(u32(a)).second)
+        changed = true;
+}
+
+// Could this branch be a feature test the tracking missed? Bit tests, and small values compared for
+// equality or against a stored level. Pointer checks and loop bounds are not.
+bool Analysis::maybeFeatureTest(Blk &b) {
+    auto &l = b.code.back();
+    if (l.op == Op::JmpIndirect && b.next.size() > 1)
+        return true; // switch, maybeFeatureTest over CPU levels
+    if (l.op != Op::Jcc || b.code.size() < 2)
+        return false;
+    int ci = (int)b.code.size() - 2;
+    while (ci > 0 && !b.code[ci].wf)
+        ci--;
+    auto &c = b.code[ci];
+    if (c.mn == ZYDIS_MNEMONIC_CMP && c.imm && !c.mr && c.iv >= 0 && c.iv <= 15 && c.dst < 16) {
+        // a small number that a call returned, such as a CPU level
+        int g = c.dst;
+        for (int k = ci - 1; k >= 0 && g < 16; k--) {
+            auto &y = b.code[k];
+            if (y.op == Op::Call || y.op == Op::CallIndirect) {
+                if (g == 0)
+                    return true;
+                if (g < 3 || (g > 7 && g < 12))
+                    break;
+            } else if (y.wr >> g & 1) {
+                if (y.op != Op::Mov || y.mr || y.src >= 16)
+                    break;
+                g = y.src;
+            }
+        }
+    }
+    bool eq = l.mn == ZYDIS_MNEMONIC_JZ || l.mn == ZYDIS_MNEMONIC_JNZ;
+    for (int k = ci - 1; k >= 0 && c.mn != ZYDIS_MNEMONIC_BT; k--) {
+        auto &y = b.code[k];
+        if (y.op == Op::Call || y.op == Op::CallIndirect) {
+            string nm = y.op == Op::Call                   ? importThunk(y.tgt)
+                        : y.glob && imports_.count(y.disp) ? imports_[y.disp]
+                                                           : "";
+            if (!nm.empty() && !featImport(nm) && !(c.rd & ~1u) && !c.mr && (c.rd & 1))
+                return false;
+            break;
+        }
+        if (y.wr & 1)
+            break;
+    }
+    if (c.mn == ZYDIS_MNEMONIC_BT || c.op == Op::Call || c.op == Op::CallIndirect || !c.wf)
+        return true;
+    if (c.mn == ZYDIS_MNEMONIC_TEST) {
+        if (c.imm)
+            return true;
+        return c.w < 64 && (eq || l.mn == ZYDIS_MNEMONIC_JS || l.mn == ZYDIS_MNEMONIC_JNS);
+    }
+    if (c.mn == ZYDIS_MNEMONIC_CMP) {
+        if (c.mr && c.glob)
+            return true;
+        for (auto &y : b.code)
+            if (y.op == Op::Lea && y.glob && image.exec(y.disp) && eq && (y.dst == c.src || y.dst == c.dst))
+                return true; // is the chosen function this one?
+        return eq && (c.w < 64 || c.imm);
+    }
+    return eq && c.w < 64; // and, shr, decode, or
+}
+
+bool Walk::address(const Ins &x, Val &o) {
+    if (x.glob) {
+        o = {1, x.disp};
+        return true;
+    }
+    if (x.mb < 16 && x.mi == 16 && s.r[x.mb].k && s.r[x.mb].k < 4) {
+        o = {s.r[x.mb].k, s.r[x.mb].v + x.disp};
+        return true;
+    }
+    return false;
+}
+
+void Walk::pickTable(i64 v) {
+    if (fin && !A.image.exec(v) && A.image.sec(v))
+        selD.insert(A.nodeOf(v));
+}
+
+void Walk::refer(Val v) {
+    if (fin && v.k == 1 && A.image.exec(v.v) && A.indexOf.count(v.v))
+        refs.insert({k, (u32)v.v});
+}
+
+u8 Walk::load(Val a) {
+    if (a.k == 1)
+        return A.isCpuGlobal(a.v) ? 1 : 0;
+    if (a.k == 2) {
+        for (int z = 0; z < 8; z++) {
+            auto q = stk.find(a.v - z);
+            if (q != stk.end() && q->second)
+                return q->second;
+        }
+        return 0;
+    }
+    if (a.k == 3 && am != A.argMemory.end())
+        for (int z = 0; z < 8; z++)
+            if (am->second.count(a.v - z))
+                return 32;
+    return 0;
+}
+
+void Walk::store(Val a, u8 c) {
+    if (a.k == 1) {
+        if ((c & 1) && !A.image.exec(a.v))
+            A.addCpuGlobal(a.v);
+    } else if (a.k == 2) {
+        u8 &o = stk[a.v];
+        if ((o | c) != o) {
+            o |= c;
+            A.again = true;
+        }
+        if ((c & 1) && a.v >= 8 && a.v < 256 && A.outPointers[f.a].insert(4 * 0x100000 + a.v).second)
+            A.changed = true;
+    } else if (a.k == 3 && (c & 1) && (a.v & 0xfffff) < 4096) {
+        if (A.outPointers[f.a].insert(a.v).second)
+            A.changed = true;
+    }
+}
+
+void Walk::pass(u32 t) {
+    if (!t || !A.indexOf.count(t))
+        return;
+    u32 m = 0;
+    for (int q : {1, 2, 8, 9}) {
+        int i = A.argIndex(q);
+        Val v = s.r[q];
+        if (s.c[q] & real & ~32)
+            m |= 1u << i;
+        if (s.c[q] & 32)
+            m |= 1u << i;
+        if (v.k == 1 && !A.image.exec(v.v)) {
+            auto g = A.cpuGlobals.lower_bound(u32(v.v));
+            for (; g != A.cpuGlobals.end() && *g < v.v + 128; ++g)
+                if (A.argMemory[t].insert(i * 0x100000 + (*g - v.v)).second)
+                    A.changed = true;
+        }
+        if (v.k == 2)
+            for (auto &z : stk)
+                if ((z.second & real) && z.first >= v.v && z.first < v.v + 128 && (v.v < -0) &&
+                    A.argMemory[t].insert(i * 0x100000 + z.first - v.v).second)
+                    A.changed = true;
+        if (v.k == 3 && am != A.argMemory.end())
+            for (i64 z : am->second)
+                if (z >= v.v && z < v.v + 128 && (z >> 20) == (v.v >> 20) && t != f.a &&
+                    A.argMemory[t].size() < 64 && A.argMemory[t].insert(i * 0x100000 + z - v.v).second)
+                    A.changed = true;
+    }
+    m &= A.liveArguments(A.functions[A.indexOf[t]]);
+    u32 &o = A.argColours[t];
+    if ((o | m) != o) {
+        o |= m;
+        A.changed = true;
+    }
+    if (auto p = A.outPointers.find(t); p != A.outPointers.end()) {
+        auto cp = p->second;
+        for (i64 z : cp) {
+            int i = z >> 20;
+            if (i == 4) {
+                if (s.r[4].k == 2)
+                    store({2, s.r[4].v - 8 + (z & 0xfffff)}, 1);
+                continue;
+            }
+            int q = i == 0 ? 1 : i == 1 ? 2 : i == 2 ? 8 : 9;
+            Val v = s.r[q];
+            if (v.k)
+                store({v.k, v.v + (z & 0xfffff)}, 1);
+        }
+    }
+}
+
+u8 Walk::returned(u32 t) {
+    auto q = A.returns.find(t);
+    if (q == A.returns.end())
+        return 0;
+    u8 o = q->second & 1;
+    for (int z : {1, 2, 8, 9})
+        if (q->second >> (1 + A.argIndex(z)) & 1)
+            o |= s.c[z];
+    return o;
+}
+
+void Walk::select(const Ins &x, bool ha, Val a, u8 c) {
+    if (s.fc & real) {
+        for (int q : {x.dst, x.src})
+            if (q < 16 && s.r[q].k == 1) {
+                if (A.image.exec(s.r[q].v)) {
+                    if (fin)
+                        sel.insert(s.r[q].v);
+                } else
+                    pickTable(s.r[q].v);
+            }
+        if (x.mr && ha && a.k == 1)
+            pickTable(a.v);
+    } else {
+        if (x.src < 16)
+            refer(s.r[x.src]);
+        refer(s.r[x.dst]);
+    }
+    s.r[x.dst] = {};
+    s.c[x.dst] |= c;
+}
+
+void Walk::call(const Ins &x, bool ha, Val a) {
+    auto &b = f.blocks[k];
+    string nm;
+    u32 t = 0;
+    u8 o = 0;
+    if (x.op == Op::Call) {
+        t = x.tgt;
+        nm = A.importThunk(t);
+        pass(t);
+        o = returned(t);
+    } else if (x.glob) {
+        auto q = A.imports_.find(x.disp);
+        if (q != A.imports_.end())
+            nm = q->second;
+    }
+    if (x.op == Op::CallIndirect && nm.empty()) {
+        i64 sl = x.mr ? (ha && a.k == 1 ? a.v : 0) : (x.dst < 16 && s.r[x.dst].k == 4 ? s.r[x.dst].v : 0);
+        u64 v;
+        if (sl && A.relocs.count(u32(sl)) && A.image.rd(u32(sl), v) && v > A.image.base &&
+            v < A.image.base + A.image.size)
+            o |= returned(u32(v - A.image.base));
+    }
+    if (t && A.exports_.count(t) && A.featImport(A.exports_[t]))
+        o |= 1;
+    if (A.featImport(nm) && nm == "IsProcessorFeaturePresent") {
+        i64 w = -1;
+        for (auto &y : b.code) {
+            if (&y == &x)
+                break;
+            if (y.wr >> 1 & 1)
+                w = (y.op == Op::Mov && y.imm) ? y.iv : -1;
+        }
+        if (w == 23)
+            nm.clear();
+    }
+    if (A.featImport(nm)) {
+        o = 1;
+        if (nm[0] != 'I' && nm[0] != 'G')
+            for (int q : {1, 2, 8, 9})
+                if (s.r[q].k == 1 || s.r[q].k == 2)
+                    for (int z = 0; z < 64; z += 4)
+                        store({s.r[q].k, s.r[q].v + z}, 1);
+    }
+    if (x.op == Op::Call ? A.otherModuleThunk(t) : x.glob && A.otherModules.count(u32(x.disp)))
+        o |= 128;
+    u32 cl = 0xf07;
+    if (t && A.indexOf.count(t))
+        cl = A.clobbered(A.functions[A.indexOf[t]]);
+    for (int q : {1, 2, 8, 9})
+        refer(s.r[q]);
+    for (int q : {0, 1, 2, 8, 9, 10, 11})
+        if (cl >> q & 1) {
+            s.r[q] = {};
+            s.c[q] = 0;
+        }
+    if (cl & 1)
+        s.c[0] = o;
+    s.fc = 0;
+}
+
+void Walk::write(const Ins &x, bool ha, Val a, Val sv, u8 c) {
+    auto &b = f.blocks[k];
+    u8 w = 0;
+    if (x.op == Op::Mov) {
+        refer(sv);
+        if (x.src < 16)
+            w = s.c[x.src];
+    } else
+        w = c;
+    if (ha) {
+        if (a.k == 2 && x.op == Op::Mov && x.src < 16)
+            A.spill(stv, a.v, sv);
+        if (w)
+            store(a, w);
+        // values chosen by control flow: constants written by the detector itself or behind a
+        // CPUID branch
+        if ((a.k == 1 || a.k == 3) && !sv.k &&
+            ((f.cpuid && f.blocks.size() < 400) ||
+             (f.cpuidTest && b.guard && x.imm && f.blocks.size() <= 12)))
+            store(a, 1);
+    } else if (fin && (w & 1) && x.mb < 16) {
+        A.heapStores.insert(f.a);
+    }
+}
+
+void Walk::instruction(const Ins &x) {
+    auto &b = f.blocks[k];
+    u8 c = 0;
+    Val a;
+    bool ha = (x.mr || x.mw) && address(x, a);
+    u32 ad = 0;
+    if (x.mb < 16)
+        ad |= 1u << x.mb;
+    if (x.mi < 16)
+        ad |= 1u << x.mi;
+    bool flow = true;
+    switch (x.mn) {
+    case ZYDIS_MNEMONIC_IMUL:
+    case ZYDIS_MNEMONIC_MUL:
+    case ZYDIS_MNEMONIC_DIV:
+    case ZYDIS_MNEMONIC_IDIV:
+        flow = false;
+        break;
+    default:
+        break;
+    }
+    if (flow) {
+        for (int q = 0; q < 16; q++)
+            if (q != 4 && (x.rd >> q & 1) && !((ad >> q & 1) && !(x.dst == q || x.src == q)))
+                c |= s.c[q];
+        if (x.mr && ha)
+            c |= load(a);
+        if (x.rf)
+            c |= s.fc;
+    }
+    switch (x.op) {
+    case Op::Cpuid:
+        for (int q : {0, 1, 2, 3}) {
+            s.c[q] = 1;
+            s.r[q] = {};
+        }
+        return;
+    case Op::Jmp:
+    case Op::Jcc:
+        if (x.tgt != f.a && A.indexOf.count(x.tgt)) {
+            pass(x.tgt);
+            if (x.op == Op::Jmp)
+                rc |= returned(x.tgt);
+        }
+        return;
+    case Op::Call:
+    case Op::CallIndirect:
+        call(x, ha, a);
+        return;
+    case Op::Ret:
+        rc |= s.c[0];
+        refer(s.r[0]);
+        return;
+    case Op::Zero:
+        s.r[x.dst] = {};
+        s.c[x.dst] = 0;
+        s.fc = 0;
+        return;
+    case Op::Push:
+        s.r[4].v -= 8;
+        if (s.r[4].k == 2 && x.dst < 16) {
+            if (c)
+                store(s.r[4], c);
+            A.spill(stv, s.r[4].v, s.r[x.dst]);
+        }
+        return;
+    case Op::Pop:
+        s.r[4].v += 8;
+        if (x.dst < 16) {
+            s.r[x.dst] = {};
+            s.c[x.dst] = 0;
+        }
+        return;
+    case Op::AddImm:
+        if (s.r[x.dst].k)
+            s.r[x.dst].v += x.disp;
+        s.fc = s.c[x.dst];
+        return;
+    case Op::Lea: {
+        Val v;
+        if (address(x, v))
+            s.r[x.dst] = v;
+        else
+            s.r[x.dst] = {};
+        u8 z = 0;
+        for (int q = 0; q < 16; q++)
+            if (ad >> q & 1)
+                z |= s.c[q];
+        s.c[x.dst] = v.k ? 0 : z;
+        return;
+    }
+    case Op::Cmov:
+        select(x, ha, a, c);
+        return;
+    default:
+        break;
+    }
+    if (x.mr && x.glob && A.otherModules.count(u32(x.disp)))
+        c |= 64; // address of a variable of another module
+    if (x.mr && x.mb < 16 && x.mb != 4 && (s.c[x.mb] & 64))
+        c |= 128; // its value
+    Val sv;
+    if (x.op == Op::Mov && x.src < 16 && !x.mr)
+        sv = s.r[x.src];
+    if (x.op == Op::Mov && x.mr && ha) {
+        if (a.k == 1 && A.relocs.count(u32(a.v))) {
+            auto z = A.image.sec(a.v);
+            u64 v;
+            if (z && (!z->w || (!A.written.count(u32(a.v)) && !A.addressed.count(u32(a.v)))) &&
+                A.image.rd(u32(a.v), v) && v >= A.image.base && v < A.image.base + A.image.size)
+                sv = {1, i64(v - A.image.base)};
+        }
+        if (a.k == 2) {
+            auto q = stv.find(a.v);
+            if (q != stv.end() && q->second.k < 9)
+                sv = q->second;
+        }
+    }
+    if (x.op == Op::Mov && x.mr && ha && !sv.k && a.k == 1 && A.relocs.count(u32(a.v)))
+        sv = {4, a.v};
+    if (x.mr && x.mb < 16 && x.mi < 16 && (s.c[x.mi] & real) && s.r[x.mb].k == 1)
+        pickTable(s.r[x.mb].v + x.disp);
+    if (x.mw)
+        write(x, ha, a, sv, c);
+    if (x.op != Op::Mov)
+        c &= ~64;
+    for (int q = 0; q < 16; q++)
+        if (x.wr >> q & 1) {
+            if (q == 4) {
+                // a large or aligned frame: SUB RSP, RAX after __chkstk, AND RSP, -32
+                if (x.op != Op::Mov && s.r[4].k == 2 && s.r[4].v > -0x1000000 &&
+                    (x.mn == ZYDIS_MNEMONIC_SUB || x.mn == ZYDIS_MNEMONIC_AND))
+                    s.r[4].v -= 0x10000000;
+                else if (x.op != Op::Mov)
+                    s.r[4] = {};
+            } else
+                s.r[q] = {};
+            s.c[q] = c;
+        }
+    if (f.cpuid && f.blocks.size() < 400 && b.guard && x.imm && !x.mw && x.dst < 16 && x.dst != 4 && flow &&
+        (x.wr >> x.dst & 1))
+        s.c[x.dst] |= 1; // features |= bit behind a CPUID test
+    if (x.op == Op::Mov && x.dst < 16 && !x.mw)
+        s.r[x.dst] = sv;
+    if (x.wf)
+        s.fc = c;
+}
+
+// does the branch at the end of the block depend on the CPU?
+void Walk::branch() {
+    auto &b = f.blocks[k];
+    auto &l = b.code.back();
+    if (l.op == Op::Jcc) {
+        tb0[k] = (s.fc & 1) != 0;
+        // an unwritten switch whose address may be known elsewhere can be anything, like a check
+        tb[k] = (s.fc & real) || A.decided(b) >= 0 || (A.alias && A.zeroSwitch(b));
+        f.tests |= (s.fc & real) != 0;
+        // bits of a value that another module returned may be its CPU flags
+        if (s.fc & 128)
+            for (int z = (int)b.code.size() - 2; z >= 0; z--)
+                if (b.code[z].wf) {
+                    auto m = b.code[z].mn;
+                    tb[k] |= b.code[z].imm && m == ZYDIS_MNEMONIC_CMP && b.code[z].iv > 0 &&
+                             b.code[z].iv < 16 && l.mn != ZYDIS_MNEMONIC_JZ &&
+                             l.mn != ZYDIS_MNEMONIC_JNZ; // a level
+                    tb[k] |= b.code[z].imm && (m == ZYDIS_MNEMONIC_TEST || m == ZYDIS_MNEMONIC_BT ||
+                                               (m == ZYDIS_MNEMONIC_AND && b.code[z].iv));
+                    fgn |= tb[k];
+                    break;
+                }
+    }
+    if (l.op == Op::JmpIndirect && !l.glob) {
+        u8 z = 0;
+        u32 m = l.rd;
+        if (l.mb < 16)
+            m |= 1u << l.mb;
+        if (l.mi < 16)
+            m |= 1u << l.mi;
+        for (int q = 0; q < 16; q++)
+            if (q != 4 && (m >> q & 1))
+                z |= s.c[q];
+        tb[k] = (z & real) != 0;
+    }
+}
+
+State Walk::block(int block, State state, bool last) {
+    k = block;
+    s = state;
+    fin = last;
+    for (auto &x : f.blocks[k].code)
+        instruction(x);
+    branch();
+    return s;
+}
+
+void Analysis::track(Fn &f, bool rec) {
+    if (f.blocks.empty())
+        return;
+    Walk w(*this, f);
+    w.run(rec);
+}
+
+Walk::Walk(Analysis &analysis, Fn &function) : A(analysis), f(function), am(A.argMemory.find(f.a)) {
+    if (auto q = A.argColours.find(f.a); q != A.argColours.end())
+        real |= q->second << 1;
+}
+
+void Walk::run(bool rec) {
+    size_t n = f.blocks.size();
+    int en = A.entry(f);
+    vector<State> in(n);
+    std::set<int> wl{en};
+    tb.assign(n, 0);
+    tb0.assign(n, 0);
+    in[en].init = true;
+    in[en].r[4] = {2, 0};
+    for (int q : {1, 2, 8, 9}) {
+        in[en].r[q] = {3, A.argIndex(q) * 0x100000};
+        in[en].c[q] = 2 << A.argIndex(q);
+    }
+    int gi = 0;
+    long budget = 60L * n + 2000;
+    while (!wl.empty() && budget-- > 0) {
+        int k = *wl.begin();
+        wl.erase(wl.begin());
+        A.again = false;
+        State o = block(k, in[k], false);
+        if (A.again && gi++ < 200)
+            for (size_t q = 0; q < n; q++)
+                if (in[q].init)
+                    wl.insert(q);
+        for (int t : f.blocks[k].next) {
+            State &d = in[t];
+            bool ch = false;
+            if (!d.init) {
+                d = o;
+                d.init = true;
+                ch = true;
+            } else {
+                for (int q = 0; q < 16; q++) {
+                    if (d.r[q].k && !(d.r[q] == o.r[q])) {
+                        d.r[q] = {};
+                        ch = true;
+                    }
+                    if ((d.c[q] | o.c[q]) != d.c[q]) {
+                        d.c[q] |= o.c[q];
+                        ch = true;
+                    }
+                }
+                if ((d.fc | o.fc) != d.fc) {
+                    d.fc |= o.fc;
+                    ch = true;
+                }
+            }
+            if (ch)
+                wl.insert(t);
+        }
+    }
+    A.guards(f, tb, en);
+    // A.newer code behind another module's flags: the program does ask about the CPU
+    if (rec && fgn)
+        for (auto &b : f.blocks)
+            for (auto &x : b.code) {
+                if (!b.guard)
+                    continue;
+                A.asksOther |= x.isa && !(A.allow >> x.isa & 1);
+                if (x.op == Op::Call || x.op == Op::Jmp || (x.op == Op::Lea && x.glob))
+                    if (auto it = A.indexOf.find(u32(x.op == Op::Lea ? x.disp : x.tgt));
+                        it != A.indexOf.end())
+                        A.asksOther |= A.newer(A.functions[it->second]);
+            }
+    bool sb = false, other = false;
+    for (size_t k = 0; k < n; k++) {
+        sb |= tb0[k];
+        if (f.blocks[k].code.back().op == Op::Jcc && !tb0[k])
+            other = true;
+    }
+    if (sb != f.cpuidTest) {
+        f.cpuidTest = sb;
+        if (sb)
+            A.changed = true;
+    }
+    for (size_t k = 0; k < n; k++)
+        if (in[k].init) {
+            State o = block((int)k, in[k], true);
+            for (int t : f.blocks[k].next)
+                for (int q = 0; q < 16; q++)
+                    if (o.r[q].k == 1 && A.image.exec(o.r[q].v) && !(in[t].r[q] == o.r[q]) &&
+                        A.indexOf.count(o.r[q].v))
+                        refs.insert({(int)k, (u32)o.r[q].v});
+        }
+    if (f.cpuid && n < 400) {
+        bool leaf = true;
+        for (auto &b : f.blocks)
+            for (auto &x : b.code)
+                if (x.op == Op::CallIndirect || x.op == Op::Call)
+                    leaf = false;
+        if (leaf)
+            rc |= 1;
+    }
+    if (sb && !other && n <= 12 && A.pure(f))
+        rc |= 1;
+    u8 &o = A.returns[f.a];
+    if ((o | rc) != o) {
+        o |= rc;
+        A.changed = true;
+    }
+    if (rec) {
+        for (auto &r : refs)
+            if (!sel.count(r.second))
+                f.ptrs.push_back(r);
+        for (u32 s : sel)
+            f.ptrs.push_back({-1, s});
+        for (size_t k = 0; k < n; k++)
+            for (auto &x : f.blocks[k].code)
+                if (x.glob && (x.op == Op::Lea || x.mr) && !A.image.exec(x.disp)) {
+                    u32 d = A.nodeOf(x.disp);
+                    f.data.push_back({selD.count(d) ? -1 : (int)k, d});
+                }
+    }
+}

@@ -1,0 +1,34 @@
+// Turns the analysis of one file into results for people and for exit codes
+#pragma once
+#include "analysis.hpp"
+#include <filesystem>
+
+enum class Result { NoCheck, Undecided, CheckFound, NoCaller };
+
+struct Finding {
+    u32 rva = 0, at = 0; // function, first instruction of the lowest level
+    string name, text;   // text: the instruction
+    IsaSet isas = 0;     // sets behind this result
+    Result result = Result::NoCaller;
+    string why;
+    vector<string> path; // from start-up, an export or a pointer table down to the function
+    u32 check = 0;       // the branch that keeps it from running, or 0
+};
+
+enum class Verdict { Nothing, Alarm, Undecided, Checked, NoCaller, NotChecked, Broken };
+
+struct FileReport {
+    string name;
+    Verdict verdict = Verdict::Broken;
+    string why;
+    bool named = false; // the path says which CPU the file is for
+    IsaSet noCheck = 0, undecided = 0, notes = 0;
+    vector<Finding> findings;
+    vector<string> remarks;
+    size_t functions = 0, unresolved = 0;
+    double decoded = 0; // share of the code listed in the unwind table that was decoded, in percent
+};
+
+const char *resultName(Result r);
+FileReport checkFile(const std::filesystem::path &path, const string &name, IsaSet has);
+bool namedAfterCpu(const string &path);
