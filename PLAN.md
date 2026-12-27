@@ -443,6 +443,19 @@ Written on 27 December 2026. No alarm rule changed. The report on 2,066 files fr
 
 Damaged copies: 4,000 of 64-bit files and 1,500 of 32-bit files under the address and undefined behaviour sanitizers, and 16,300 more without them. The damage went to random bytes, headers, section tables, directories, unwind tables, data, code and file length. No crash. The slowest took 24 seconds. Hand-made files with 60,000 sections, 40,000 functions that call each other, 20,000 overlapping unwind entries and 3 GB of extra data behind the program end within a second or two.
 
+## Final audit
+
+### Fifth measurement of 64-bit files, written before any package was downloaded
+
+Written on 27 December 2026. The rules are frozen and stay as they are, whatever comes out. This measures the released 0.1.2 on places that no set has used: RubyGems, Maven Central and the Windows packages of CRAN.
+
+- SHA-256 of all files in `src/`, concatenated in alphabetical order: `79d5ce7b2f9a03d01b1a9820073aef43f2251e0f310949c141fe562c8af6e6db`.
+- The list has every gem with a version for `x64-mingw`, every Maven artifact that a search for seven usual Windows names finds (at most 2,000 for each name) and every CRAN package with compiled code. Of each package only the newest version is in it. The three parts were shuffled with seed 20261228 and take turns: Maven, gem, CRAN. 6,515 packages, SHA-256 `16531020101509dbcc8f412992991530dc4dc38bdbb89df1396b663cfc9e9a36`.
+- Archives go up to 80 MB and files up to 60 MB. Files that are also among the 2,066 files above are left out, and so are files that an earlier package of this list had.
+- The list is measured in batches of 100 packages. The batch in which the number of packages with an alarm reaches 20 is the last one, or the batch that reaches 1,500 packages. No alarm is read before that.
+- Counted are packages with an alarm in a file whose path does not name a CPU level. One such file of each is read, picked at random with seed 4: the path to the first listed function and the tests on it.
+- Wrong or not settled by reading counts as wrong. The target is the old one, at most 1 in 10.
+
 ## First version (by 10 January)
 
     rsoldcpu check app.exe plugin.dll --cpu nehalem
