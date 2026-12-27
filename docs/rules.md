@@ -43,7 +43,7 @@ Each use of a newer instruction gets a level:
 11. TZCNT is ignored because old CPUs run it as BSF.
 12. A file that never asks about the CPU raises an alarm for L4, L3 and L2, unless it has at least twice as many checked uses of the same instruction set. Those checks belong to the standard library, and a lone use next to them is more likely a check the analysis lost. L-1 raises no alarm.
 13. A file that asks raises an alarm only for an open path from start-up: direct calls with no branch on the way that might be a feature test, or two such call steps right above the function. Callers that contain newer code themselves do not count as a step. Bit tests, switches, small values compared for equality, small results of calls and compares with a stored level might be feature tests. Pointer checks, loop bounds and results of Windows functions are not. Functions with AVX-512 are left out, nobody uses it as the lowest level.
-14. Files whose path names a CPU level (`avx2`, `haswell`, `_v3`) are counted apart, because their loader does the check.
+14. Files whose path names a CPU level (`avx2`, `haswell`, `_v3`) are counted apart, because their loader does the check. `bmi` and `zen3` count at the beginning of a word only.
 15. RDRAND and RDSEED never raise an alarm, a fallback stands next to them. `pow()` of the Microsoft runtime is a note: it runs one AVX move without a check, only for a signalling NaN.
 16. A file that says it stops on an old CPU is undecided.
 17. All other unchecked uses are undecided.
