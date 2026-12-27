@@ -27,8 +27,8 @@ struct Image {
     u64 base = 0;
     u32 dir[16][2]{};
     enum class Kind { Broken, NotPe, X64, X86, Arm64, Arm64Ec, Other } kind = Kind::Broken;
-    u32 step = 8;     // size of a pointer
-    bool cut = false; // the file ends before its last section does, as after a download that broke off
+    u32 step = 8;                // size of a pointer
+    const char *fault = nullptr; // what is wrong with a broken file
 
     // Reads the headers. False unless the file is an x64 or x86 program or library.
     bool load(vector<u8> bytes);
@@ -45,6 +45,8 @@ struct Image {
     bool readyToRun() const { return dir[14][0] && native; }
     // Packed, as by UPX: the program unpacks itself into an empty section when it starts
     bool packed() const;
+    // For a file that load() took: is something missing in it that a working one has? The fault, or null
+    const char *hole() const;
     template <class T> bool rd(u32 rva, T &o) const {
         const u8 *p = at(rva, sizeof(T));
         if (!p)

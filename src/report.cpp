@@ -263,6 +263,11 @@ FileReport checkFile(const std::filesystem::path &path, const string &name, IsaS
     r.name = name;
     r.named = namedAfterCpu(name);
     vector<u8> bytes;
+    if (std::error_code e; std::filesystem::is_directory(path, e)) {
+        r.verdict = Verdict::NotChecked;
+        r.why = "a link to another folder, name that folder to check it";
+        return r;
+    }
     if (!readFile(path, bytes)) {
         r.why = "cannot be read";
         return r;
@@ -272,11 +277,15 @@ FileReport checkFile(const std::filesystem::path &path, const string &name, IsaS
     const bool loaded = a.image.load(std::move(bytes));
     // most .NET libraries say x86 in their header and run on every processor type
     const bool net = loaded && (a.image.managed() || a.image.readyToRun());
+    const bool packed = loaded && !net && a.image.packed();
+    if (const char *fault = loaded && !net && !packed ? a.image.hole() : nullptr) {
+        r.why = string("damaged, ") + fault;
+        return r;
+    }
     if (!loaded || (a.image.kind == Image::Kind::X86 && !x86 && !net)) {
         using K = Image::Kind;
         r.verdict = a.image.kind == K::Broken ? Verdict::Broken : Verdict::NotChecked;
-        r.why = a.image.cut                  ? "damaged, a part of the file is missing"
-                : a.image.kind == K::Broken  ? "damaged PE file"
+        r.why = a.image.kind == K::Broken    ? string("damaged, ") + a.image.fault
                 : a.image.kind == K::NotPe   ? "not a Windows program"
                 : a.image.kind == K::X86     ? "32-bit x86, see --x86"
                 : a.image.kind == K::Arm64   ? "ARM64"
@@ -290,7 +299,7 @@ FileReport checkFile(const std::filesystem::path &path, const string &name, IsaS
                                      : ".NET code only, compiled on the user's machine";
         return r;
     }
-    if (a.image.packed()) {
+    if (packed) {
         r.verdict = Verdict::NotChecked;
         r.why = "packed, its code can only be read after it has unpacked itself";
         return r;

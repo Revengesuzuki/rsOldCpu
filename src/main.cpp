@@ -22,8 +22,9 @@ static const char usage[] =
     "  --x86          also check 32-bit files; about 1 in 7 alarms there is wrong\n"
     "  --jobs N       files checked at the same time (default: 2)\n"
     "\n"
-    "Exit code: 0 no problem found, 1 problem found, 2 something could not be checked.\n"
-    "'undecided' is not a pass: read those lines.\n";
+    "Exit code: 0 no problem found, 1 problem found, 2 wrong use, a damaged file or nothing that could be "
+    "checked.\n"
+    "'undecided' and 'not checked' are not a pass and do not change the exit code: read those lines.\n";
 
 struct Input {
     fs::path path;
@@ -45,6 +46,15 @@ static bool program(const fs::path &p) {
     return false;
 }
 
+// Files in a folder. A link that leads nowhere counts, because that file cannot be read, and so does a link
+// to a folder, which is not followed: both have to be in the report.
+static bool wanted(const fs::directory_entry &d) {
+    std::error_code e;
+    if (d.is_symlink(e) && d.is_directory(e))
+        return true;
+    return program(d.path()) && (d.is_regular_file(e) || (d.is_symlink(e) && !d.exists(e)));
+}
+
 static bool collect(const string &arg, vector<Input> &out) {
     std::error_code e;
     fs::path p(std::u8string(arg.begin(), arg.end()));
@@ -57,7 +67,7 @@ static bool collect(const string &arg, vector<Input> &out) {
     vector<Input> found;
     fs::recursive_directory_iterator it(p, e), end;
     for (; !e && it != end; it.increment(e))
-        if (std::error_code f; it->is_regular_file(f) && program(it->path()))
+        if (wanted(*it))
             found.push_back({it->path(), utf8(it->path().lexically_relative(p))});
     std::sort(found.begin(), found.end(), [](auto &x, auto &y) { return x.name < y.name; });
     out.insert(out.end(), found.begin(), found.end());
@@ -317,7 +327,9 @@ int main(int argc, char **argv) {
     vector<string> args(argv + 1, argv + argc);
 #endif
     try {
-        return run(args);
+        const int code = run(args);
+        // a report that did not get out, for example on a full disk, must not look like a pass
+        return fflush(stdout) || ferror(stdout) ? fail("cannot write the report") : code;
     } catch (const std::exception &e) {
         return fail(e.what());
     }

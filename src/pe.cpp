@@ -1,6 +1,12 @@
 #include "pe.hpp"
 #include <algorithm>
 
+static const char *const missing = "a part of the file is missing";
+
+static bool zeros(const u8 *p, size_t n) {
+    return std::all_of(p, p + n, [](u8 c) { return !c; });
+}
+
 const Section *Image::sec(u32 r) const {
     auto in = [&](const Section &x) { return r >= x.va && r - x.va < std::max(x.vsz, x.rsz); };
     if (last < s.size() && in(s[last]))
@@ -61,6 +67,59 @@ bool Image::packed() const {
     return false;
 }
 
+// Zeros or nonsense where every working program has something else, after a download that broke off in a file
+// of full size, or a bad copy. None of 2,980 working files from packages has any
+// of this.
+const char *Image::hole() const {
+    static const char *const empty = "a part of the file is empty";
+    auto starts = [&](int d, u32 bytes) { // the table has a first entry
+        const u8 *p = at(dir[d][0], bytes);
+        return !dir[d][0] || dir[d][1] < 2 * bytes || (p && !zeros(p, bytes));
+    };
+    if (!starts(1, 20) || !starts(5, 8))
+        return empty;
+    // Functions in the unwind table. Debug builds of Visual C++ keep empty entries in front of the others,
+    // and tables for a switch inside of a function have a few hundred zeros.
+    const u32 count = step == 8 && dir[3][0] ? dir[3][1] / 12 : 0;
+    u32 used = 0;
+    for (u32 k = 0; k < count; k++) {
+        u32 a = 0, b = 0;
+        if (!rd(dir[3][0] + k * 12, a) || !rd(dir[3][0] + k * 12 + 4, b))
+            return missing;
+        if (!a)
+            continue;
+        used++;
+        if (!exec(a))
+            return "its unwind table does not fit its code";
+        const u8 *p = b > a ? at(a, b - a) : nullptr;
+        for (u32 n = 0, run = 0; p && n < b - a; n++) {
+            run = p[n] ? 0 : run + 1;
+            if (run >= 1024 || (run >= 16 && run == b - a))
+                return empty;
+        }
+    }
+    if (count && !used)
+        return empty;
+    // places that hold an address, by page; in 32-bit files only those in code, because MinGW leaves pages of
+    // zeros in its exception tables
+    for (u64 r = dir[5][0], end = r + dir[5][1]; r && r + 8 <= end;) {
+        u32 page = 0, bytes = 0, count = 0;
+        if (!rd(u32(r), page) || !rd(u32(r) + 4, bytes) || bytes < 8 || bytes > end - r)
+            break;
+        bool any = false;
+        for (u64 q = r + 8; q + 2 <= r + bytes && !any; q += 2) {
+            u16 t = 0;
+            u64 v = 1;
+            if (rd(u32(q), t) && t >> 12 == (step == 4 ? 3 : 10) && pointer(page + (t & 0xfff), v))
+                count++, any = v != 0;
+        }
+        if (count >= 8 && !any && (step == 8 || exec(page)))
+            return empty;
+        r += bytes;
+    }
+    return nullptr;
+}
+
 bool Image::load(vector<u8> bytes) {
     f = std::move(bytes);
     auto g = [&](u64 o, auto &v) {
@@ -69,39 +128,51 @@ bool Image::load(vector<u8> bytes) {
         memcpy(&v, &f[o], sizeof v);
         return true;
     };
-    u16 mz = 0;
+    auto broken = [&](const char *text) {
+        kind = Kind::Broken;
+        fault = text;
+        return false;
+    };
+    static const char pointerFile[] = "version https://git-lfs.";
+    if (f.empty())
+        return broken("the file is empty");
+    if (zeros(f.data(), std::min<size_t>(f.size(), 64)))
+        return broken("the file starts with zeros");
+    if (f.size() > sizeof pointerFile && !memcmp(f.data(), pointerFile, sizeof pointerFile - 1))
+        return broken("only a Git LFS pointer, the file itself was not fetched");
+    u16 mz = 0, relocations = 0;
     u32 pe = 0, sig = 0;
     if (!g(0, mz) || mz != 0x5a4d || !g(0x3c, pe) || !g(pe, sig) || sig != 0x4550) {
+        // DOS programs start with MZ too. In newer ones the word at 0x18 is 0x40 and the one at 0x3c counts.
+        if (mz == 0x5a4d && (!g(0x3c, pe) || (g(0x18, relocations) && relocations == 0x40 && !g(pe, sig))))
+            return broken(missing);
         kind = Kind::NotPe;
         return false;
     }
     u16 machine = 0, sections = 0, optional = 0, magic = 0;
     if (!g(u64(pe) + 4, machine) || !g(u64(pe) + 6, sections) || !g(u64(pe) + 20, optional) ||
         !g(u64(pe) + 24, magic))
-        return false;
-    bool x86 = machine == 0x14c && magic == 0x10b;
-    if (!x86 && (machine != 0x8664 || magic != 0x20b)) {
-        kind = machine == 0x14c ? Kind::X86 : machine == 0xaa64 ? Kind::Arm64 : Kind::Other;
-        return false;
-    }
+        return broken(missing);
+    const bool x86 = machine == 0x14c && magic == 0x10b, x64 = machine == 0x8664 && magic == 0x20b;
     u64 o = u64(pe) + 24;
-    u32 count = 0;
-    u32 tables = x86 ? 96 : 112, base32 = 0;
-    if (!g(o + 16, ep) || !g(o + 56, size) || !g(o + tables - 4, count))
-        return false;
+    u32 count = 0, align = 0;
+    u32 tables = magic == 0x10b ? 96 : 112, base32 = 0;
+    if (!g(o + 16, ep) || !g(o + 32, align) || !g(o + 56, size) || !g(o + tables - 4, count))
+        return broken(missing);
     if (x86 ? !g(o + 28, base32) : !g(o + 24, base))
-        return false;
+        return broken(missing);
     if (x86)
         base = base32, step = 4;
     for (u32 i = 0; i < count && i < 16; i++)
         if (!g(o + tables + i * 8, dir[i][0]) || !g(o + tables + 4 + i * 8, dir[i][1]))
-            return false;
+            return broken(missing);
     o += optional;
+    bool cut = false, adjacent = true;
     for (int i = 0; i < sections; i++, o += 40) {
         Section x;
         u32 c;
         if (o + 40 > f.size())
-            return false;
+            return broken(missing);
         char n[9]{};
         memcpy(n, &f[o], 8);
         x.name = n;
@@ -112,17 +183,35 @@ bool Image::load(vector<u8> bytes) {
         g(o + 36, c);
         // no section reaches past 2 GB, and none has more content than the file
         if (u64(x.va) + std::max(x.vsz, x.rsz) > 0x7fffffff)
-            return false;
+            return broken("a section behind the 2 GB limit");
         // the padding behind the last section may be missing, its content may not
         const u32 content = x.vsz ? std::min(x.vsz, x.rsz) : x.rsz;
         cut |= x.raw && content && u64(x.raw) + content > f.size();
         x.rsz = x.raw < f.size() ? (u32)std::min<u64>(x.rsz, f.size() - x.raw) : 0;
         x.x = c & 0x20000000;
         x.w = c & 0x80000000;
+        if (!s.empty()) { // the format wants sections in order and without gaps
+            const u32 was = s.back().vsz ? s.back().vsz : s.back().rsz;
+            const u64 end = u64(s.back().va) + was, unit = align ? align : 1;
+            adjacent &= x.va == (end + unit - 1) / unit * unit;
+        }
         s.push_back(x);
     }
     if (cut)
+        return broken(missing);
+    if (!x86 && !x64) {
+        kind = machine == 0x14c ? Kind::X86 : machine == 0xaa64 ? Kind::Arm64 : Kind::Other;
         return false;
+    }
+    for (int d : {0, 1, 3, 14})
+        adjacent &= !dir[d][0] || !dir[d][1] || sec(dir[d][0]);
+    if (dir[14][0]) {
+        rd(dir[14][0] + 16, flags);
+        rd(dir[14][0] + 64, native);
+    }
+    const Section *start = sec(ep);
+    if (s.empty() || !adjacent || (ep && !managed() && (!start || (x64 && !start->x))))
+        return broken("its headers contradict each other");
     // ARM64EC files call themselves x64 files and hold ARM code. They carry a table that no x64 file has.
     u32 known = 0;
     u64 hybrid = 0;
@@ -132,9 +221,5 @@ bool Image::load(vector<u8> bytes) {
         return false;
     }
     kind = x86 ? Kind::X86 : Kind::X64;
-    if (dir[14][0]) {
-        rd(dir[14][0] + 16, flags);
-        rd(dir[14][0] + 64, native);
-    }
     return true;
 }
