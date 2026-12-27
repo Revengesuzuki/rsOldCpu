@@ -510,7 +510,7 @@ The README did not say which files of a folder are looked at, that TZCNT is not 
 
 The faster search from 0.1.3 was compared with a plain version of rule 5 on 300,000 random graphs with 1.8 million blocks. No difference. The names kept for called functions cannot get old, because no function is added after the first one is looked up.
 
-No alarm rule changed. On the 2,117 x64 files, and on 605 files from 32-bit packages with `--x86`, the report is that of 0.1.3 line by line, except for paths and named branches. They may be other ones because of the third finding. 1,000 more damaged copies ran under the sanitizers without a crash.
+No alarm rule changed. On the 2,117 files (2,110 of them x64), and on 605 files from 32-bit packages with `--x86`, the report is that of 0.1.3 line by line, except for paths and named branches. They may be other ones because of the third finding. 1,000 more damaged copies ran under the sanitizers without a crash.
 
 One gap in a frozen rule came up and stays, see "Other known gaps": rule 7 reads four bytes of a switch that has one.
 
@@ -572,7 +572,7 @@ Release 0.1.2 has the fixes in "Damaged and unusual files" and the option `--x86
 
 Release 0.1.3 has the fixes and the speed of "Final audit". All known answers pass with Visual C++, as x64 and as 32-bit programs (2 minutes 19 seconds for the Windows job).
 
-Release 0.1.4 has the fixes of the second round in "Final audit". All known answers and the tests for `--old` pass with Visual C++, as x64 and as 32-bit programs (2 minutes 20 seconds for the Windows job).
+Release 0.1.4 has the fixes of the second round in "Final audit". All known answers and the tests for `--old` pass with Visual C++, as x64 and as 32-bit programs (2 minutes 20 seconds for the Windows job). The release job ran the released program through the action on the test programs (41 seconds).
 
 The sources are formatted with clang-format 18 and the settings in `.clang-format`.
 
