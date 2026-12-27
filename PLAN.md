@@ -393,6 +393,34 @@ Frozen on 27 December 2026, 01:00 (UTC+3). The pass mark is the one above.
 - Up to three alarm files of a package are read, picked at random with seed 4.
 - If the set passes, 32-bit files are checked in the next release without `--x86`. If it fails, they stay "not checked", the result is written here, and there is no second blind set before 20 January.
 
+### Blind set: result
+
+Measured on 27 December 2026 with the frozen rules. **Missed: 5 of 34 packages are wrong, the limit was 3.** 32-bit files stay "not checked". `--x86` stays as an option and says so.
+
+| | |
+|---|---|
+| Packages in the list | 3,650, all six batches of the first list |
+| 32-bit files measured | 12,388 |
+| Contain newer instructions | 3,140 |
+| Every use behind a check | 2,410 |
+| Undecided | 529 (17%, the limit was 35%) |
+| No caller found | 57 |
+| Alarms | 144 files in 34 packages |
+| Not measured | 31 |
+
+After five batches there were 27 packages, so the sixth one was measured before any alarm was read. No rule was touched.
+
+| Wrong or not settled | Packages |
+|---|---|
+| Two builds of the same network library: the table with the SSSE3 code lies behind the plain table, and no code refers to it. Rule 22 ends a read behind one pointer, but not when the address of the first table is stored. | 2 |
+| The hash module of Python for MinGW, the same cause as in practice set 5. It is another version under another package name. | 1 |
+| A table of pointers into data led to bytes that read as one AVX-512 instruction | 1 |
+| An image tool imports the function that returns the CPU level. The name was not recognised, and whether that check covers the code was not settled. | 1 |
+
+Right are 29. They are POPCNT or LZCNT in library code (13), files built for AVX or with AVX start-up code (10) and SSSE3, SSE4.1 or BMI2 code without a check (6). They were judged by reading, for the clear ones only the listed path and the instruction counts. None was run under an old CPU model.
+
+What follows: no second blind set before 20 January, as written above. The four causes are known, so a later attempt can start with them. The second list has not been opened and can be used then.
+
 ## First version (by 10 January)
 
     rsoldcpu check app.exe plugin.dll --cpu nehalem
@@ -435,7 +463,7 @@ Release 0.1.1 has the fix for tangled files, the branches named for undecided re
 
 The sources are formatted with clang-format 18 and the settings in `.clang-format`.
 
-Next: 32-bit files. They need their own start-up code, argument passing, test programs and a blind measurement, see "32-bit files". If that is not finished by 20 January they stay "not checked".
+32-bit files missed their pass mark on 27 December and stay "not checked", see "32-bit files".
 
 ## Dates
 
