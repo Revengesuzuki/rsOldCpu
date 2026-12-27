@@ -51,7 +51,7 @@ Each use of a newer instruction gets a level:
 
 ## 32-bit files
 
-Read with `--x86` only. The levels and rules 1 to 18 are the same. A 32-bit file has no `.pdata`, it keeps tables between the functions, and an address looks like any other number. So these rules come on top:
+Read with `--x86` only, because these rules missed the accuracy target: 5 of 34 packages with an alarm were wrong. The levels and rules 1 to 18 are the same. A 32-bit file has no `.pdata`, it keeps tables between the functions, and an address looks like any other number. So these rules come on top:
 
 19. The start-up code of the Microsoft runtime runs CPUID in every program. It is recognised by the two Atom models that all its builds compare, `0xfff3ff0` and `0x106c0`. The older SSE2 test of Visual C++ 2008 and 2010 is recognised by its fingerprint.
 20. Functions start at the entry point, at exports and call targets, and at pointers that lead to something that reads as compiled code: no instructions like AAM or a far jump, and every relocated constant inside an instruction. What is left between the functions is searched with relocated constants. Such a function has no caller, but it may write a variable that other code tests.
