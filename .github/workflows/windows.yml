@@ -18,6 +18,12 @@ jobs:
       - run: ctest --test-dir build32 -C Release --output-on-failure
       # the tool has to start on old processors too
       - run: build\Release\rsoldcpu.exe check build\Release\rsoldcpu.exe
+      # a path of more than 260 characters
+      - run: |
+          $folder = "long" + ("\" + "d" * 60) * 5
+          New-Item -ItemType Directory -Force $folder | Out-Null
+          Copy-Item build\Release\rsoldcpu.exe "$folder\copy.exe"
+          build\Release\rsoldcpu.exe check long
       # goes into action.yml
       - run: (Get-FileHash build\Release\rsoldcpu.exe).Hash.ToLower()
       - uses: actions/upload-artifact@v7
