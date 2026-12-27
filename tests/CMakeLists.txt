@@ -24,6 +24,10 @@ function(with_old target file)
   # a program whose name does not say so
   add_test(NAME ending COMMAND rsoldcpu check --x86 ${dir}/ending)
   set_tests_properties(ending PROPERTIES PASS_REGULAR_EXPRESSION "ext.so.* 1 with code that has no check")
+  # a driver that is no program any more
+  file(WRITE ${dir}/driver/filter.sys "version https://git-lfs.github.com/spec/v1\nsize 1\n")
+  add_test(NAME driver COMMAND rsoldcpu check ${dir}/driver)
+  set_tests_properties(driver PROPERTIES PASS_REGULAR_EXPRESSION "filter.sys.*only a Git LFS pointer")
   # two files with one name are told apart by their folders
   add_test(NAME same_name COMMAND rsoldcpu check --x86 ${dir}/new/app.exe ${dir}/old/../new/app.exe)
   set_tests_properties(same_name PROPERTIES PASS_REGULAR_EXPRESSION "new/app.exe.*old/../new/app.exe")

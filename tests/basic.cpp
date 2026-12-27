@@ -76,8 +76,12 @@ int main() {
     // a Windows program whose header is lost, and one with the header of 16-bit Windows
     auto lost = pe(0x8664, 0x20b);
     const string mode = "This program cannot be run in DOS mode.";
+    const string borland = "This program must be run under Win32\r\n$7"; // Delphi
     std::copy(mode.begin(), mode.end(), lost.begin() + 0x200);
     lost[0x40] = 0;
+    i = {};
+    CHECK(!i.load(lost) && i.kind == Image::Kind::Broken);
+    std::copy(borland.begin(), borland.end(), lost.begin() + 0x200);
     i = {};
     CHECK(!i.load(lost) && i.kind == Image::Kind::Broken);
     lost[0x40] = 'N';
@@ -187,6 +191,14 @@ int main() {
     // build is no reason to skip the file.
     CHECK(check(two(writable, 0x8000, 0, writable)).verdict == Verdict::NotChecked);
     CHECK(check(two(code, 0x8000, 0, writable)).verdict == Verdict::Nothing);
+    // The unpacker of VMProtect is in the last section, the program itself arrives later in a section that
+    // has no content and cannot be written. The empty one of a debug build can.
+    for (auto [flags, verdict] : {std::pair{code, Verdict::NotChecked}, {writable, Verdict::Nothing}}) {
+        auto later = two(flags, 512, 512, code);
+        for (auto [o, v] : {std::pair{0x58 + 16, 0x2000}, {0x148 + 8, 0x1000}, {0x148 + 16, 0}})
+            memcpy(&later[o], &v, 4);
+        CHECK(check(later).verdict == verdict);
+    }
     // Other packers keep the compressed program in front of the start-up code, in a section with room to
     // unpack
     auto squeezed = two(constant, 512, 512, code);
@@ -223,6 +235,12 @@ int main() {
     CHECK(check(plain).verdict == Verdict::Nothing);
     plain.resize(1100);
     CHECK(check(plain).verdict == Verdict::Broken && Image::contentEnd(plain) == 2048);
+    // cut off in its signature, which stands behind everything else
+    auto signature = two(code, 512, 512, constant);
+    memcpy(&signature[0x58 + 112 + 32], "\x00\x08\0\0\x64\0\0\0", 8);
+    CHECK(check(signature).verdict == Verdict::Broken);
+    signature.resize(2048 + 100);
+    CHECK(check(signature).verdict == Verdict::Nothing);
     // a .NET library for every processor type has x86 in its header
     auto net = pe(0x14c, 0x10b);
     auto set = [&](size_t o, u32 v) { memcpy(&net[o], &v, 4); };
@@ -245,6 +263,42 @@ int main() {
         memcpy(&odd[0x58 + 112 + 12], &size, 4);
         CHECK(check(odd).verdict == Verdict::Broken);
     }
+    // the firmware of a PC does not mind the gap, and one section may reach into the next
+    auto firmware = two(code, 512, 512, constant);
+    firmware[0x58 + 68] = 10;
+    const u32 away = 0x3000, second = 0x1100, half = 0x100;
+    memcpy(&firmware[0x170 + 12], &away, 4);
+    CHECK(check(firmware).verdict == Verdict::Nothing);
+    memcpy(&firmware[0x170 + 12], &second, 4);
+    memcpy(&firmware[0x148 + 8], &half, 4); // the rest of its 512 bytes is padding
+    for (u32 first : {0x1000u, 0x1100u}) {
+        i = {};
+        CHECK(i.load(firmware) && i.at(first, 1) && i.at(second, 1) == i.f.data() + 1536);
+    }
+    // a relocation table that points at nothing, as in some installers
+    auto table = two(code, 0x8000, 512, constant);
+    const u32 nothing = 0x5000, extent = 2312;
+    memcpy(&table[0x58 + 112 + 40], &nothing, 4);
+    memcpy(&table[0x58 + 112 + 44], &extent, 4);
+    CHECK(check(table).verdict == Verdict::Nothing);
+    // 32-bit code runs in a section that is not marked for code
+    auto data = pe(0x14c, 0x10b);
+    data[0x46] = 1;
+    data.resize(1536);
+    for (auto [o, v] : {std::pair{0x58 + 16, 0x1000u},
+                        {0x58 + 28, 0x400000u},
+                        {0x58 + 56, 0x2000u},
+                        {0x148 + 8, 512u},
+                        {0x148 + 12, 0x1000u},
+                        {0x148 + 16, 512u},
+                        {0x148 + 20, 1024u},
+                        {0x148 + 36, 0xc0000040u}})
+        memcpy(&data[o], &v, 4);
+    const u8 wide[] = {0xc5, 0xfd, 0xef, 0xc0, 0xc3}; // vpxor ymm0, ymm0, ymm0
+    std::copy(std::begin(wide), std::end(wide), data.begin() + 1024);
+    std::ofstream("data.exe", std::ios::binary).write((const char *)data.data(), data.size());
+    CHECK(checkFile("data.exe", "x", 0, true).verdict == Verdict::Alarm);
+
     // Zeros in the place of code or tables. The unwind table has two functions of 64 bytes.
     auto hollow = [&](size_t from, size_t bytes) {
         auto f = two(code, 512, 512, constant);
@@ -258,8 +312,27 @@ int main() {
         std::fill(f.begin() + from, f.begin() + from + bytes, u8(0));
         return check(f).verdict;
     };
-    CHECK(hollow(0, 0) == Verdict::Nothing && hollow(1024, 50) == Verdict::Nothing);
+    CHECK(hollow(0, 0) == Verdict::Nothing && hollow(1024 + 14, 50) == Verdict::Nothing);
+    CHECK(hollow(1024, 50) == Verdict::Broken); // no function starts with zeros
     CHECK(hollow(1024 + 64, 64) == Verdict::Broken && hollow(1536, 24) == Verdict::Broken);
+    // LLVM has a table with 1,489 zeros in the middle of a function
+    auto wideTable = [&](u32 zeros) {
+        auto f = two(code, 512, 512, constant);
+        auto w = [&](size_t o, u32 v) { memcpy(&f[o], &v, 4); };
+        w(0x148 + 8, 0x2000);
+        w(0x148 + 16, 0x2000);
+        w(0x148 + 20, 2048);
+        w(0x170 + 12, 0x3000);
+        w(0x58 + 112 + 24, 0x3000);
+        w(0x58 + 112 + 28, 12);
+        std::fill(f.begin() + 1536, f.end(), u8(0));
+        w(1536, 0x1000), w(1540, 0x3000), w(1544, 0x3100);
+        f[1536 + 0x100] = 1;
+        f.resize(2048 + 0x2000, 0xc3);
+        std::fill_n(f.begin() + 2048 + 100, zeros, u8(0));
+        return check(f).verdict;
+    };
+    CHECK(wideTable(1489) == Verdict::Nothing && wideTable(5000) == Verdict::Broken);
     // GNU ld can leave entries for functions that are not in the file. A few of them are no damage.
     auto stray = [&](u32 good, u32 wrong) {
         auto f = two(code, 512, 512, constant);
