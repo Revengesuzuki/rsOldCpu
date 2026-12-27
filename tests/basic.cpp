@@ -20,6 +20,7 @@ static vector<u8> pe(u16 machine, u16 magic) {
     p(0x44, machine);
     p(0x54, u16(240));
     p(0x58, magic);
+    p(0x58 + 32, u32(0x1000)); // section alignment
     return f;
 }
 
@@ -53,13 +54,41 @@ int main() {
     CHECK(isaNames(1u << SSE41 | 1u << AVXVNNI) == "SSE4.1, AVX-VNNI");
 
     Image i;
-    CHECK(!i.load({}) && i.kind == Image::Kind::NotPe);
+    CHECK(!i.load({}) && i.kind == Image::Kind::Broken);
     i = {};
-    CHECK(i.load(pe(0x14c, 0x10b)) && i.kind == Image::Kind::X86 && i.step == 4);
+    CHECK(!i.load({'M', 'Z'}) && i.kind == Image::Kind::Broken);
+    i = {};
+    CHECK(!i.load(vector<u8>(5000)) && i.kind == Image::Kind::Broken);
+    i = {};
+    CHECK(!i.load({'#', '!', '/', 'b', 'i', 'n'}) && i.kind == Image::Kind::NotPe);
+    const string pointer = "version https://git-lfs.github.com/spec/v1\noid sha256:0\nsize 1\n";
+    i = {};
+    CHECK(!i.load({pointer.begin(), pointer.end()}) && i.kind == Image::Kind::Broken);
+    // cut off in front of its header, which stands at 0x40; an old DOS program has no such header
+    auto front = pe(0x8664, 0x20b);
+    front[0x18] = 0x40;
+    front.resize(0x42);
+    i = {};
+    CHECK(!i.load(front) && i.kind == Image::Kind::Broken);
+    front[0x18] = 0x1e;
+    i = {};
+    CHECK(!i.load(front) && i.kind == Image::Kind::NotPe);
+    auto one = [](u16 machine, u16 magic) { // with one empty section
+        auto f = pe(machine, magic);
+        f[0x46] = 1;
+        const u32 size = 512, at = 0x1000;
+        memcpy(&f[0x148 + 8], &size, 4);
+        memcpy(&f[0x148 + 12], &at, 4);
+        return f;
+    };
+    i = {};
+    CHECK(i.load(one(0x14c, 0x10b)) && i.kind == Image::Kind::X86 && i.step == 4);
     i = {};
     CHECK(!i.load(pe(0xaa64, 0x20b)) && i.kind == Image::Kind::Arm64);
     i = {};
-    CHECK(i.load(pe(0x8664, 0x20b)) && i.s.empty() && !i.at(0, 1) && !i.exec(0));
+    CHECK(i.load(one(0x8664, 0x20b)) && i.s.size() == 1 && !i.at(0x1000, 1) && !i.exec(0x1000));
+    i = {};
+    CHECK(!i.load(pe(0x8664, 0x20b)) && i.kind == Image::Kind::Broken); // without a section
     i = {};
     auto cut = pe(0x8664, 0x20b);
     cut.resize(0x60);
@@ -181,6 +210,31 @@ int main() {
     set(1024 + 16, 1);
     CHECK(check(net).verdict == Verdict::NotChecked && check(net).why.find(".NET") == 0);
 
+    // headers that contradict each other: a start outside of every section, a gap between the sections, an
+    // import table that lies nowhere
+    for (auto [o, v] : {std::pair{0x58 + 16, 0x5000}, {0x170 + 12, 0x3000}, {0x58 + 112 + 8, 0x5000}}) {
+        auto odd = two(code, 512, 512, constant);
+        memcpy(&odd[o], &v, 4);
+        const u32 size = 40;
+        memcpy(&odd[0x58 + 112 + 12], &size, 4);
+        CHECK(check(odd).verdict == Verdict::Broken);
+    }
+    // Zeros in the place of code or tables. The unwind table has two functions of 64 bytes.
+    auto hollow = [&](size_t from, size_t bytes) {
+        auto f = two(code, 512, 512, constant);
+        auto w = [&](size_t o, u32 v) { memcpy(&f[o], &v, 4); };
+        w(0x58 + 112 + 24, 0x2000);
+        w(0x58 + 112 + 28, 24);
+        std::fill(f.begin() + 1536, f.end(), u8(0));
+        for (u32 k : {0u, 1u})
+            w(1536 + 12 * k, 0x1000 + 64 * k), w(1540 + 12 * k, 0x1040 + 64 * k), w(1544 + 12 * k, 0x2100);
+        f[1536 + 0x100] = 1; // unwind information
+        std::fill(f.begin() + from, f.begin() + from + bytes, u8(0));
+        return check(f).verdict;
+    };
+    CHECK(hollow(0, 0) == Verdict::Nothing && hollow(1024, 50) == Verdict::Nothing);
+    CHECK(hollow(1024 + 64, 64) == Verdict::Broken && hollow(1536, 24) == Verdict::Broken);
+
     // 64 functions in a table call the same one. The report has to show the way through the last of them, and
     // not through whichever one the compiler's hash table has at the end.
     auto ways = two(code, 1536, 1536, constant);
@@ -211,6 +265,8 @@ int main() {
     r = check(ways);
     CHECK(r.verdict == Verdict::Alarm && r.findings.size() == 1);
     CHECK(r.findings[0].path == (vector<string>{"1000", "table 2000", "14f0", "1800"}));
+    std::fill(ways.begin() + 5120, ways.begin() + 5120 + 512, u8(0)); // the table is gone
+    CHECK(check(ways).verdict == Verdict::Broken);
     CHECK(printable("a\n\x1b[1m\xc3\xa9") == "a??[1m\xc3\xa9");
     // broken or overlong UTF-8, a control character with two bytes, half a pair, too large
     CHECK(printable("\xab \xc3 \xc0\xaf \xc2\x9b") == "? ? ?? ??");
