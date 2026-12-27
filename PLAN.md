@@ -1,6 +1,6 @@
 # rsOldCpu plan
 
-Written 25 December 2026, last updated 27 December. Status: the third rule set passed the accuracy target on the fourth set (2 of 31 packages wrong, limit 3), after two rule sets had missed it. The first version gives the same verdicts as the trial. The current release is 0.1.4, in the private repository.
+Written 25 December 2026, last updated 27 December. Status: the third rule set passed the accuracy target on the fourth set (2 of 31 packages wrong, limit 3), after two rule sets had missed it. The first version gives the same verdicts as the trial. The current release is 0.1.5, in the private repository.
 
 rsOldCpu answers one question about a Windows release: will this build still start on the oldest processor you promise? It lists newer CPU instructions per function, looks for a CPU check in front of them, and compares the result with the previous release.
 
@@ -516,6 +516,29 @@ One gap in a frozen rule came up and stays, see "Other known gaps": rule 7 reads
 
 The tests for `--old` run on Windows now too.
 
+### Third round: damaged and unreadable input
+
+Eight findings. Each has a test that fails with 0.1.4, except the help text. The one in the action was shown with a stand-in for the program that stops in the middle of a line.
+
+| Finding in 0.1.4 | Now |
+|---|---|
+| An empty `.dll`, one that starts with zeros, one cut off in front of its PE header and a Git LFS pointer were "not a Windows program". Next to a healthy file the exit code was 0. | Damaged, with the reason, exit code 2 |
+| A file of full size with zeros in the place of its code or tables, as after a download that broke off, passed with "nothing newer found" | Damaged, when a function in the unwind table is empty or holds 1,024 zeros in a row, when the import, relocation or unwind table is empty, or when a page of relocated addresses is |
+| Headers that contradict each other were read as far as they went, and the code was not found | Damaged, when there is no section, when the start or an important table lies outside of the sections, when there is a gap between sections or when the unwind table names places without code |
+| A cut-off ARM64 file was "ARM64" and nothing else | Damaged |
+| In a folder, a link that leads nowhere and a link to another folder were left out without a word | Listed. The first cannot be read, exit code 2. The second is "not checked" and not followed. |
+| When the report could not be written, for example on a full disk, the exit code was 0 | "cannot write the report", exit code 2 |
+| If the program stopped in the middle of a line, the end mark on the summary page of the action was text | The mark has a line of its own |
+| `--help` said that exit code 2 means "something could not be checked". A file that is "not checked" does not change the code. | It says what the README says |
+
+How it was tried: 8 programs with known results were cut at 45 places, filled with zeros from 24 places to the end and in 25 blocks, replaced by zeros or by a Git LFS pointer, and every byte pair of the PE header and the section table was set to three values. That makes 7,776 copies, each checked together with a healthy file. With 0.1.4, 305 of them passed with "nothing newer found". Now 17 do, all with one changed pair of bytes in the headers. A changed byte in the code cannot be noticed at all, and the README says so.
+
+The limits were set on the 2,661 programs in the two sets of the second round and then tried on 1,086 files from npm and NuGet. There, four debug builds were called damaged by mistake, because Visual C++ leaves room at the beginning of their unwind table. After that fix the reports on all three sets are the same as with 0.1.4, line by line. 1,500 more damaged copies ran under the sanitizers without a crash.
+
+The README was followed from top to bottom with a fresh Linux build of these sources. All commands and exit codes were right. It did not say where the built program is, that links to folders are not followed, and what damage is noticed. The released Windows program was not used for this, it only runs in the Windows and release jobs.
+
+No alarm rule changed.
+
 ### Speed
 
 `perf` showed two causes. The search for blocks behind a check began anew for each block, and names of called functions were looked up at every call. Now a block that is settled ends the search, and the names are kept. No result changes: apart from the texts in the table above the reports on the 2,066 files and on 150 packages of the fifth measurement are the same, line by line.
@@ -573,6 +596,8 @@ Release 0.1.2 has the fixes in "Damaged and unusual files" and the option `--x86
 Release 0.1.3 has the fixes and the speed of "Final audit". All known answers pass with Visual C++, as x64 and as 32-bit programs (2 minutes 19 seconds for the Windows job).
 
 Release 0.1.4 has the fixes of the second round in "Final audit". All known answers and the tests for `--old` pass with Visual C++, as x64 and as 32-bit programs (2 minutes 20 seconds for the Windows job). The release job ran the released program through the action on the test programs (41 seconds).
+
+Release 0.1.5 has the fixes of the third round. All known answers and the tests for damaged input pass with Visual C++, as x64 and as 32-bit programs (2 minutes 27 seconds for the Windows job). The tests for links and for a full disk run on Linux only.
 
 The sources are formatted with clang-format 18 and the settings in `.clang-format`.
 

@@ -18,8 +18,8 @@ runs:
   steps:
     - shell: bash
       env:
-        VERSION: v0.1.4
-        SHA256: "6dcb5b9f38332d1d720d08dd67871618d72b51ef6ea2bbdf006621a0db052423"
+        VERSION: v0.1.5
+        SHA256: "3f54eb8808e10bd26ba8e4285dce3c6ef196d2ff6b1c48317fd3b2234dcdcf61"
         GH_TOKEN: ${{ github.token }}
         INPUT_PATH: ${{ inputs.path }}
         INPUT_CPU: ${{ inputs.cpu }}
@@ -58,6 +58,6 @@ runs:
             printf '\n\n... the rest is in the log of this step\n\n'
             tail -n 1 "$report"
           fi
-          echo '```'
+          printf '\n```\n' # on a line of its own, even if the program stopped in the middle of one
         } >> "$GITHUB_STEP_SUMMARY"
         exit "$code"
