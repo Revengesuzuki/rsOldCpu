@@ -1,4 +1,4 @@
-# rsOldCpu
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/banner-light.webp"><img width="100%" src="docs/images/art/banner-dark.webp" alt="rsOldCpu. A processor with spectacles, a moustache and a walking stick."></picture>
 
 Does your Windows release still start on the oldest processor you promise?
 
@@ -6,7 +6,11 @@ A build can pick up newer CPU instructions without anyone deciding it: a compile
 
 Status: version 0.1.1. What comes next is in [PLAN.md](PLAN.md).
 
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/how-light.webp"><img width="100%" src="docs/images/art/how-dark.webp" alt="Three steps. Name the oldest processor you promise. The finished files are read, never run. Functions that need a newer one are listed."></picture>
+
 ## Use
+
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/use-light.webp"><img align="right" width="110" src="docs/images/art/use-dark.webp" alt=""></picture>
 
     rsoldcpu check app.exe plugin.dll --cpu nehalem
     rsoldcpu check release/ --cpu x86-64-v2 --old previous-release/
@@ -43,7 +47,11 @@ Addresses are relative to the start of the image, in hexadecimal.
 | 1 | At least one problem |
 | 2 | Wrong use, a damaged file, or nothing that could be checked |
 
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/divider-light.webp"><img width="100%" src="docs/images/art/divider-dark.webp" alt=""></picture>
+
 ## In GitHub Actions
+
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/action-light.webp"><img align="right" width="110" src="docs/images/art/action-dark.webp" alt=""></picture>
 
     - uses: Revengesuzuki/rsOldCpu@v0.1.1
       with:
@@ -61,7 +69,11 @@ The step fails with the exit codes above, and the report is also on the summary 
 | `old` | As `--old`. Your workflow has to fetch the previous release first. |
 | `strict` | `true` for `--strict` |
 
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/divider-light.webp"><img width="100%" src="docs/images/art/divider-dark.webp" alt=""></picture>
+
 ## How far to trust it
+
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/measured-light.webp"><img align="right" width="110" src="docs/images/art/measured-dark.webp" alt=""></picture>
 
 The rules were frozen and then measured on 1,459 packages that nobody had looked at before. They raised an alarm in 31 of them, and 2 of the 31 were wrong. With so few alarms the true share of wrong ones can be as high as 19%. The whole measurement, including two earlier rule sets that failed, is in [PLAN.md](PLAN.md).
 
@@ -87,5 +99,7 @@ CMake 3.20 or newer and a C++20 compiler. CMake downloads Zydis 4.1.1 and Zycore
 On Linux the known-answer tests need the MinGW-w64 cross compiler.
 
 ## License
+
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/license-light.webp"><img align="right" width="110" src="docs/images/art/license-dark.webp" alt=""></picture>
 
 GPL-3.0-or-later, see [LICENSE](LICENSE) and [NOTICE](NOTICE). Licenses of the libraries are in [THIRD-PARTY.md](THIRD-PARTY.md).
