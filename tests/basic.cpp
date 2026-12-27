@@ -73,6 +73,17 @@ int main() {
     front[0x18] = 0x1e;
     i = {};
     CHECK(!i.load(front) && i.kind == Image::Kind::NotPe);
+    // a Windows program whose header is lost, and one with the header of 16-bit Windows
+    auto lost = pe(0x8664, 0x20b);
+    const string mode = "This program cannot be run in DOS mode.";
+    std::copy(mode.begin(), mode.end(), lost.begin() + 0x200);
+    lost[0x40] = 0;
+    i = {};
+    CHECK(!i.load(lost) && i.kind == Image::Kind::Broken);
+    lost[0x40] = 'N';
+    lost[0x41] = 'E';
+    i = {};
+    CHECK(!i.load(lost) && i.kind == Image::Kind::NotPe);
     auto one = [](u16 machine, u16 magic) { // with one empty section
         auto f = pe(machine, magic);
         f[0x46] = 1;
@@ -176,6 +187,21 @@ int main() {
     // build is no reason to skip the file.
     CHECK(check(two(writable, 0x8000, 0, writable)).verdict == Verdict::NotChecked);
     CHECK(check(two(code, 0x8000, 0, writable)).verdict == Verdict::Nothing);
+    // Other packers keep the compressed program in front of the start-up code, in a section with room to
+    // unpack
+    auto squeezed = two(constant, 512, 512, code);
+    const u32 room = 0x1000, behind = 0x2000;
+    memcpy(&squeezed[0x58 + 16], &behind, 4);
+    CHECK(check(squeezed).verdict == Verdict::Nothing);
+    for (u32 k = 0; k < 512; k++)
+        squeezed[1024 + k] = u8(k * 167); // every value equally often
+    CHECK(check(squeezed).verdict == Verdict::Nothing);
+    memcpy(&squeezed[0x148 + 8], &room, 4);
+    CHECK(check(squeezed).why.find("packed") == 0);
+    // the debug information of a program, split off into a file of its own: the code section has no content
+    auto split = two(code, 512, 512, constant);
+    memset(&split[0x148 + 16], 0, 8);
+    CHECK(check(split).verdict == Verdict::NotChecked && check(split).why.find("debug") == 0);
     // ARM64EC says x64 in its header and has a pointer in its load configuration that x64 files leave empty
     auto hybrid = two(code, 512, 512, constant);
     auto at = [&](size_t o, u32 v) { memcpy(&hybrid[o], &v, 4); };
@@ -234,6 +260,21 @@ int main() {
     };
     CHECK(hollow(0, 0) == Verdict::Nothing && hollow(1024, 50) == Verdict::Nothing);
     CHECK(hollow(1024 + 64, 64) == Verdict::Broken && hollow(1536, 24) == Verdict::Broken);
+    // GNU ld can leave entries for functions that are not in the file. A few of them are no damage.
+    auto stray = [&](u32 good, u32 wrong) {
+        auto f = two(code, 512, 512, constant);
+        auto w = [&](size_t o, u32 v) { memcpy(&f[o], &v, 4); };
+        w(0x58 + 112 + 24, 0x2000);
+        w(0x58 + 112 + 28, 12 * (good + wrong));
+        std::fill(f.begin() + 1536, f.end(), u8(0));
+        for (u32 k = 0; k < good + wrong; k++) {
+            const u32 from = k < good ? 0x1000 + 16 * k : 0x5000000 + 16 * k;
+            w(1536 + 12 * k, from), w(1540 + 12 * k, from + 16), w(1544 + 12 * k, 0x2180);
+        }
+        f[1536 + 0x180] = 1;
+        return check(f).verdict;
+    };
+    CHECK(stray(20, 2) == Verdict::Nothing && stray(2, 20) == Verdict::Broken);
 
     // 64 functions in a table call the same one. The report has to show the way through the last of them, and
     // not through whichever one the compiler's hash table has at the end.
@@ -265,6 +306,12 @@ int main() {
     r = check(ways);
     CHECK(r.verdict == Verdict::Alarm && r.findings.size() == 1);
     CHECK(r.findings[0].path == (vector<string>{"1000", "table 2000", "14f0", "1800"}));
+    CHECK(r.remarks.empty());
+    const string message =
+        "This program can only be run on AMD64 processors with v3 microarchitecture support.";
+    std::copy(message.begin(), message.end(), ways.begin() + 5120 + 0xa00);
+    r = check(ways);
+    CHECK(r.verdict == Verdict::Alarm && r.remarks.size() == 1);
     std::fill(ways.begin() + 5120, ways.begin() + 5120 + 512, u8(0)); // the table is gone
     CHECK(check(ways).verdict == Verdict::Broken);
     CHECK(printable("a\n\x1b[1m\xc3\xa9") == "a??[1m\xc3\xa9");
