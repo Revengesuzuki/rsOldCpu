@@ -4,7 +4,9 @@
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <thread>
 namespace fs = std::filesystem;
 
@@ -46,13 +48,27 @@ static bool program(const fs::path &p) {
     return false;
 }
 
+// Extensions of Ruby are Windows programs that end in .so, those of OCaml end in .cmxs, and there are more.
+// Such a file counts when it has the two signatures of a program.
+static bool startsAsProgram(const fs::path &p) {
+    std::ifstream in(p, std::ios::binary);
+    char dos[64]{}, sign[4]{};
+    if (!in.read(dos, sizeof dos) || dos[0] != 'M' || dos[1] != 'Z')
+        return false;
+    uint32_t at = 0;
+    memcpy(&at, dos + 0x3c, 4);
+    return in.seekg(at) && in.read(sign, sizeof sign) && !memcmp(sign, "PE\0\0", 4);
+}
+
 // Files in a folder. A link that leads nowhere counts, because that file cannot be read, and so does a link
 // to a folder, which is not followed: both have to be in the report.
 static bool wanted(const fs::directory_entry &d) {
     std::error_code e;
-    if (d.is_symlink(e) && d.is_directory(e))
-        return true;
-    return program(d.path()) && (d.is_regular_file(e) || (d.is_symlink(e) && !d.exists(e)));
+    if (d.symlink_status(e).type() != fs::file_type::directory && fs::is_directory(d.path(), e))
+        return true; // on Windows a junction is one as well, and it is no symlink there
+    if (program(d.path()))
+        return d.is_regular_file(e) || (d.is_symlink(e) && !d.exists(e));
+    return d.is_regular_file(e) && startsAsProgram(d.path());
 }
 
 static bool collect(const string &arg, vector<Input> &out) {

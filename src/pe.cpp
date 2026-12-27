@@ -1,10 +1,22 @@
 #include "pe.hpp"
 #include <algorithm>
+#include <cmath>
 
 static const char *const missing = "a part of the file is missing";
 
 static bool zeros(const u8 *p, size_t n) {
     return std::all_of(p, p + n, [](u8 c) { return !c; });
+}
+
+// Compressed or encrypted data comes close to 8 bits for each byte, machine code does not
+static double bitsPerByte(const u8 *p, u32 n) {
+    double times[256]{}, bits = 0;
+    for (u32 k = 0; k < n; k++)
+        times[p[k]]++;
+    for (double t : times)
+        if (t)
+            bits -= t / n * std::log2(t / n);
+    return bits;
 }
 
 const Section *Image::sec(u32 r) const {
@@ -59,17 +71,30 @@ u64 Image::contentEnd(const vector<u8> &head) {
 
 bool Image::packed() const {
     auto start = sec(ep);
-    if (!ep || !start || !start->x || !start->w)
+    if (!ep || !start || !start->x)
         return false;
-    for (auto &x : s)
-        if (x.x && !x.rsz && x.vsz >= 0x1000)
+    for (auto &x : s) {
+        if (start->w && x.x && !x.rsz && x.vsz >= 0x1000)
             return true;
+        // the other packers keep the compressed program in front of their own code, in a section that has
+        // room for the unpacked one
+        if (x.va < start->va && x.va != dir[2][0] && x.vsz > x.rsz && x.rsz >= 512)
+            if (const u8 *p = at(x.va, x.rsz); p && bitsPerByte(p, x.rsz) > 7.2)
+                return true;
+    }
     return false;
 }
 
+bool Image::debugOnly() const {
+    auto start = sec(ep);
+    return ep && start && start->x && !at(dir[1][0], 1) &&
+           std::none_of(s.begin(), s.end(), [](auto &x) { return x.x && x.rsz; }) &&
+           std::any_of(s.begin(), s.end(), [](auto &x) { return x.rsz; });
+}
+
 // Zeros or nonsense where every working program has something else, after a download that broke off in a file
-// of full size, or a bad copy. None of 2,980 working files from packages has any
-// of this.
+// of full size, or a bad copy. None of 12,000 working files from packages counts
+// as damaged.
 const char *Image::hole() const {
     static const char *const empty = "a part of the file is empty";
     auto starts = [&](int d, u32 bytes) { // the table has a first entry
@@ -81,7 +106,7 @@ const char *Image::hole() const {
     // Functions in the unwind table. Debug builds of Visual C++ keep empty entries in front of the others,
     // and tables for a switch inside of a function have a few hundred zeros.
     const u32 count = step == 8 && dir[3][0] ? dir[3][1] / 12 : 0;
-    u32 used = 0;
+    u32 used = 0, astray = 0;
     for (u32 k = 0; k < count; k++) {
         u32 a = 0, b = 0;
         if (!rd(dir[3][0] + k * 12, a) || !rd(dir[3][0] + k * 12 + 4, b))
@@ -89,8 +114,10 @@ const char *Image::hole() const {
         if (!a)
             continue;
         used++;
-        if (!exec(a))
-            return "its unwind table does not fit its code";
+        if (!exec(a)) { // GNU ld leaves a few such entries for functions that it dropped
+            astray++;
+            continue;
+        }
         const u8 *p = b > a ? at(a, b - a) : nullptr;
         for (u32 n = 0, run = 0; p && n < b - a; n++) {
             run = p[n] ? 0 : run + 1;
@@ -100,10 +127,12 @@ const char *Image::hole() const {
     }
     if (count && !used)
         return empty;
+    if (astray > used / 10)
+        return "its unwind table does not fit its code";
     // places that hold an address, by page; in 32-bit files only those in code, because MinGW leaves pages of
     // zeros in its exception tables
     for (u64 r = dir[5][0], end = r + dir[5][1]; r && r + 8 <= end;) {
-        u32 page = 0, bytes = 0, count = 0;
+        u32 page = 0, bytes = 0, places = 0;
         if (!rd(u32(r), page) || !rd(u32(r) + 4, bytes) || bytes < 8 || bytes > end - r)
             break;
         bool any = false;
@@ -111,9 +140,9 @@ const char *Image::hole() const {
             u16 t = 0;
             u64 v = 1;
             if (rd(u32(q), t) && t >> 12 == (step == 4 ? 3 : 10) && pointer(page + (t & 0xfff), v))
-                count++, any = v != 0;
+                places++, any = v != 0;
         }
-        if (count >= 8 && !any && (step == 8 || exec(page)))
+        if (places >= 8 && !any && (step == 8 || exec(page)))
             return empty;
         r += bytes;
     }
@@ -146,6 +175,12 @@ bool Image::load(vector<u8> bytes) {
         // DOS programs start with MZ too. In newer ones the word at 0x18 is 0x40 and the one at 0x3c counts.
         if (mz == 0x5a4d && (!g(0x3c, pe) || (g(0x18, relocations) && relocations == 0x40 && !g(pe, sig))))
             return broken(missing);
+        // Only Windows programs say this. The 16-bit ones have NE at that place, drivers of Windows 95 LE.
+        static const string stub = "be run in DOS mode";
+        const auto top = f.begin() + std::min<size_t>(f.size(), 1024);
+        if (mz == 0x5a4d && u16(sig) != 0x454e && u16(sig) != 0x454c &&
+            std::search(f.begin(), top, stub.begin(), stub.end()) != top)
+            return broken("its header is destroyed, as by a copy that takes it for text");
         kind = Kind::NotPe;
         return false;
     }

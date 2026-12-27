@@ -43,8 +43,10 @@ struct Image {
     // .NET files: only intermediate code, or also code compiled ahead that the runtime checks before use
     bool managed() const { return dir[14][0] && flags & 1; }
     bool readyToRun() const { return dir[14][0] && native; }
-    // Packed, as by UPX: the program unpacks itself into an empty section when it starts
+    // Packed, as by UPX or Petite: the program unpacks itself when it starts
     bool packed() const;
+    // The other half of a program whose debug information was split off: no code in it
+    bool debugOnly() const;
     // For a file that load() took: is something missing in it that a working one has? The fault, or null
     const char *hole() const;
     template <class T> bool rd(u32 rva, T &o) const {

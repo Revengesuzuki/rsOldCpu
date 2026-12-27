@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cctype>
 #include <fstream>
+#include <functional>
 #include <regex>
 
 const char *resultName(Result r) {
@@ -258,6 +259,17 @@ static void possibleChecks(const Analysis &a, const Fn &f, Finding &d) {
     }
 }
 
+// Programs built with GOAMD64=v2 or higher look at the processor when they start and stop with this message.
+// All of their code is behind that check. The level they need, or 0
+static int goLevel(const vector<u8> &f) {
+    static const string text = "can only be run on AMD64 processors with v";
+    auto it = std::search(f.begin(), f.end(), std::boyer_moore_horspool_searcher(text.begin(), text.end()));
+    if (f.end() - it <= (ptrdiff_t)text.size())
+        return 0;
+    const int level = it[text.size()] - '0';
+    return level >= 2 && level <= 4 ? level : 0;
+}
+
 FileReport checkFile(const std::filesystem::path &path, const string &name, IsaSet has, bool x86) {
     FileReport r;
     r.name = name;
@@ -277,7 +289,12 @@ FileReport checkFile(const std::filesystem::path &path, const string &name, IsaS
     const bool loaded = a.image.load(std::move(bytes));
     // most .NET libraries say x86 in their header and run on every processor type
     const bool net = loaded && (a.image.managed() || a.image.readyToRun());
-    const bool packed = loaded && !net && a.image.packed();
+    const bool packed = loaded && !net && a.image.packed(), debug = loaded && !net && a.image.debugOnly();
+    if (debug) {
+        r.verdict = Verdict::NotChecked;
+        r.why = "debug information only, the code is in another file";
+        return r;
+    }
     if (const char *fault = loaded && !net && !packed ? a.image.hole() : nullptr) {
         r.why = string("damaged, ") + fault;
         return r;
@@ -371,6 +388,11 @@ FileReport checkFile(const std::filesystem::path &path, const string &name, IsaS
             "pow() of the Microsoft runtime runs one AVX move without a check, only for a signalling NaN");
     if (r.notes)
         r.remarks.push_back("also uses " + isaNames(r.notes) + ", which is not judged");
+    if (int level = any ? goLevel(a.image.f) : 0) {
+        const string name = "x86-64-v" + std::to_string(level);
+        if (findCpu(name)->has & ~has)
+            r.remarks.push_back("the program says that it only runs on processors with " + name);
+    }
     bool polite = loose && a.stopsPolitely();
     // The standard library checks before its own vector code. A few unchecked uses of the same instruction
     // set are then more likely checks that the analysis lost.
