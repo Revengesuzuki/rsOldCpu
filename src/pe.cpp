@@ -74,7 +74,9 @@ bool Image::packed() const {
     if (!ep || !start || !start->x)
         return false;
     for (auto &x : s) {
-        if (start->w && x.x && !x.rsz && x.vsz >= 0x1000)
+        // an empty section for code that arrives later, as the start-up code can write to it or nothing else
+        // can. Debug builds of Visual C++ have a writable one in front of code that cannot be written.
+        if (x.x && !x.rsz && x.vsz >= 0x1000 && (start->w || !x.w))
             return true;
         // the other packers keep the compressed program in front of their own code, in a section that has
         // room for the unpacked one
@@ -93,18 +95,19 @@ bool Image::debugOnly() const {
 }
 
 // Zeros or nonsense where every working program has something else, after a download that broke off in a file
-// of full size, or a bad copy. None of 12,000 working files from packages counts
-// as damaged.
+// of full size, or a bad copy. None of 8,000 working files from packages counts as damaged.
 const char *Image::hole() const {
     static const char *const empty = "a part of the file is empty";
     auto starts = [&](int d, u32 bytes) { // the table has a first entry
         const u8 *p = at(dir[d][0], bytes);
         return !dir[d][0] || dir[d][1] < 2 * bytes || (p && !zeros(p, bytes));
     };
-    if (!starts(1, 20) || !starts(5, 8))
+    // Some installers have a relocation table that points at nothing. Windows only looks at it when the
+    // program cannot have the address it wants.
+    if (!starts(1, 20) || (at(dir[5][0], 8) && !starts(5, 8)))
         return empty;
-    // Functions in the unwind table. Debug builds of Visual C++ keep empty entries in front of the others,
-    // and tables for a switch inside of a function have a few hundred zeros.
+    // Functions in the unwind table. No code starts with zeros. Debug builds of Visual C++ keep empty entries
+    // in front of the others, and a table for a switch inside of a function can have 1,489 zeros.
     const u32 count = step == 8 && dir[3][0] ? dir[3][1] / 12 : 0;
     u32 used = 0, astray = 0;
     for (u32 k = 0; k < count; k++) {
@@ -121,7 +124,7 @@ const char *Image::hole() const {
         const u8 *p = b > a ? at(a, b - a) : nullptr;
         for (u32 n = 0, run = 0; p && n < b - a; n++) {
             run = p[n] ? 0 : run + 1;
-            if (run >= 1024 || (run >= 16 && run == b - a))
+            if (run >= 4096 || (run >= 16 && run == n + 1))
                 return empty;
         }
     }
@@ -176,15 +179,17 @@ bool Image::load(vector<u8> bytes) {
         if (mz == 0x5a4d && (!g(0x3c, pe) || (g(0x18, relocations) && relocations == 0x40 && !g(pe, sig))))
             return broken(missing);
         // Only Windows programs say this. The 16-bit ones have NE at that place, drivers of Windows 95 LE.
-        static const string stub = "be run in DOS mode";
         const auto top = f.begin() + std::min<size_t>(f.size(), 1024);
+        auto says = [&](const string &stub) {
+            return std::search(f.begin(), top, stub.begin(), stub.end()) != top;
+        };
         if (mz == 0x5a4d && u16(sig) != 0x454e && u16(sig) != 0x454c &&
-            std::search(f.begin(), top, stub.begin(), stub.end()) != top)
+            (says("be run in DOS mode") || says("must be run under Win"))) // the second one is from Delphi
             return broken("its header is destroyed, as by a copy that takes it for text");
         kind = Kind::NotPe;
         return false;
     }
-    u16 machine = 0, sections = 0, optional = 0, magic = 0;
+    u16 machine = 0, sections = 0, optional = 0, magic = 0, subsystem = 0;
     if (!g(u64(pe) + 4, machine) || !g(u64(pe) + 6, sections) || !g(u64(pe) + 20, optional) ||
         !g(u64(pe) + 24, magic))
         return broken(missing);
@@ -194,8 +199,9 @@ bool Image::load(vector<u8> bytes) {
     u32 tables = magic == 0x10b ? 96 : 112, base32 = 0;
     if (!g(o + 16, ep) || !g(o + 32, align) || !g(o + 56, size) || !g(o + tables - 4, count))
         return broken(missing);
-    if (x86 ? !g(o + 28, base32) : !g(o + 24, base))
+    if ((x86 ? !g(o + 28, base32) : !g(o + 24, base)) || !g(o + 68, subsystem))
         return broken(missing);
+    const bool firmware = subsystem >= 10 && subsystem <= 13;
     if (x86)
         base = base32, step = 4;
     for (u32 i = 0; i < count && i < 16; i++)
@@ -225,10 +231,12 @@ bool Image::load(vector<u8> bytes) {
         x.rsz = x.raw < f.size() ? (u32)std::min<u64>(x.rsz, f.size() - x.raw) : 0;
         x.x = c & 0x20000000;
         x.w = c & 0x80000000;
-        if (!s.empty()) { // the format wants sections in order and without gaps
-            const u32 was = s.back().vsz ? s.back().vsz : s.back().rsz;
-            const u64 end = u64(s.back().va) + was, unit = align ? align : 1;
-            adjacent &= x.va == (end + unit - 1) / unit * unit;
+        if (!s.empty()) { // Windows wants sections in order and without gaps, the firmware of a PC does not
+            Section &prior = s.back();
+            const u64 end = u64(prior.va) + (prior.vsz ? prior.vsz : prior.rsz), unit = align ? align : 1;
+            adjacent &= firmware || x.va == (end + unit - 1) / unit * unit;
+            if (x.va > prior.va) // the padding of one can reach into the next
+                prior.rsz = std::min(prior.rsz, x.va - prior.va);
         }
         s.push_back(x);
     }
@@ -245,6 +253,9 @@ bool Image::load(vector<u8> bytes) {
         rd(dir[14][0] + 64, native);
     }
     const Section *start = sec(ep);
+    // 32-bit programs may run code in a section that is not marked for it, and some old packers do
+    if (x86 && ep && start)
+        s[start - s.data()].x = true;
     if (s.empty() || !adjacent || (ep && !managed() && (!start || (x64 && !start->x))))
         return broken("its headers contradict each other");
     // ARM64EC files call themselves x64 files and hold ARM code. They carry a table that no x64 file has.

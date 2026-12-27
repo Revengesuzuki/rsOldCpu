@@ -42,7 +42,7 @@ static bool program(const fs::path &p) {
     string e = utf8(p.extension());
     for (char &c : e)
         c = (char)tolower((unsigned char)c);
-    for (const char *k : {".exe", ".dll", ".pyd", ".node", ".ocx", ".cpl", ".scr", ".ax", ".drv"})
+    for (const char *k : {".exe", ".dll", ".pyd", ".node", ".ocx", ".cpl", ".scr", ".ax", ".drv", ".sys"})
         if (e == k)
             return true;
     return false;

@@ -58,11 +58,11 @@ string printable(string s) {
     return s;
 }
 
-static bool readFile(const std::filesystem::path &path, vector<u8> &out) {
+static bool readFile(const std::filesystem::path &path, vector<u8> &out, u64 &size) {
     std::ifstream in(path, std::ios::binary | std::ios::ate);
     if (!in || in.tellg() < 0)
         return false;
-    const u64 size = (u64)in.tellg();
+    size = (u64)in.tellg();
     auto grow = [&](u64 to) {
         const u64 had = out.size();
         to = std::min(to, size);
@@ -276,18 +276,24 @@ FileReport checkFile(const std::filesystem::path &path, const string &name, IsaS
     r.name = name;
     r.named = namedAfterCpu(name);
     vector<u8> bytes;
+    u64 size = 0;
     if (std::error_code e; std::filesystem::is_directory(path, e)) {
         r.verdict = Verdict::NotChecked;
         r.why = "a link to another folder, name that folder to check it";
         return r;
     }
-    if (!readFile(path, bytes)) {
+    if (!readFile(path, bytes, size)) {
         r.why = "cannot be read";
         return r;
     }
     Analysis a;
     a.allow = has;
     const bool loaded = a.image.load(std::move(bytes));
+    // the signature is the last part of a file, and its place counts from the beginning of the file
+    if (a.image.kind != Image::Kind::Broken && u64(a.image.dir[4][0]) + a.image.dir[4][1] > size) {
+        r.why = "damaged, a part of the file is missing";
+        return r;
+    }
     // most .NET libraries say x86 in their header and run on every processor type
     const bool net = loaded && (a.image.managed() || a.image.readyToRun());
     const bool packed = loaded && !net && a.image.packed(), debug = loaded && !net && a.image.debugOnly();
