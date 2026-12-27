@@ -1,6 +1,6 @@
 # rsOldCpu plan
 
-Written 25 December 2026, last updated 27 December. Status: the third rule set passed the accuracy target on the fourth set (2 of 31 packages wrong, limit 3), after two rule sets had missed it. The first version gives the same verdicts as the trial. The current release is 0.1.3, in the private repository.
+Written 25 December 2026, last updated 27 December. Status: the third rule set passed the accuracy target on the fourth set (2 of 31 packages wrong, limit 3), after two rule sets had missed it. The first version gives the same verdicts as the trial. The current release is 0.1.4, in the private repository.
 
 rsOldCpu answers one question about a Windows release: will this build still start on the oldest processor you promise? It lists newer CPU instructions per function, looks for a CPU check in front of them, and compares the result with the previous release.
 
@@ -243,6 +243,7 @@ The small test program with known answers now gives the expected result for all 
 - In a file that asks about the CPU and is built with MSVC, code called directly from `main` is undecided. The runtime has branches of its own in front of `main`, and rule 13 wants two free call steps.
 - A loop that ends with a compare for equality looks like a possible feature test. In a file that asks about the CPU, code behind such a loop in the same function is undecided instead of an alarm. The test programs built with MSVC and Clang showed it. Changing the rule needs a new measurement, so it stays for now.
 - A check for the wrong feature, such as testing SSE4.1 and then using AVX, still counts as a check.
+- Rule 7 reads the initial value of a switch as four bytes, also when the compare takes one or two. If a one-byte switch starts as 1, nothing writes it and the byte behind it is not zero, code that always runs comes out as "check found". Found on 27 December with a test program. Reading the right size changes no line of the report on 2,117 files, but the rules are frozen, so it stays.
 - The compiler runtime is recognised by six fingerprints taken from these files. Other compiler versions need their own.
 
 ## Undecided files after 0.1.0
@@ -489,6 +490,32 @@ Seven findings. The first three have a test that fails with 0.1.2.
 
 The commands and exit codes in the README were tried with a build of the 0.1.2 sources on Linux. On Windows the release job ran the released program through the action: a clean program, one with a problem, and the same one with `old`. The other commands were not tried with the released Windows file.
 
+### Second round: 0.1.3 read again
+
+Nine findings in the program and its jobs, and three gaps in the README. The first seven have a test that fails with 0.1.3.
+
+| Finding in 0.1.3 | Now |
+|---|---|
+| A file that breaks off in the middle, as after a failed download, was read as far as it goes. The first tenth of a test program with unchecked AVX2 code passed with "nothing newer found" and exit code 0. | "damaged, a part of the file is missing", exit code 2. Only the padding behind the last section may be missing. None of 2,117 files from Python packages is cut off. |
+| .NET libraries for every processor type have x86 in their header. They were called "32-bit x86, see `--x86`". Newtonsoft.Json is one. | ".NET code only" |
+| Which way to a function the report shows depended on the order in a hash table, and that differs between compilers. With another hash function 4,006 lines of the report on the 2,117 files changed, all of them paths and named branches. So the Windows program can name other ones than a build for Linux. | The order of the addresses decides |
+| With one file on each side, `--old` compares them whatever their names are, and nothing said so | A note names the other file, and the README has the rule |
+| `--old ""` was ignored, so an unset variable in a script turned the comparison off | Wrong use, exit code 2 |
+| `check a/app.dll b/app.dll` printed "app.dll" twice | Files with the same name are listed with their folders |
+| Bytes in export names that are no UTF-8 went to the output, and a program that reads the report as UTF-8 stops there | Printed as `?` |
+| The action cut a report of more than 500,000 bytes in the middle of a line. The last line with the numbers was missing, and the summary page took the end mark for text. | The cut is marked and the last line is kept. Tried on Linux with stand-ins for `gh` and the program. |
+| The release job attached the license texts of the Windows build, which can be older than the release, and did not compare the version in `CMakeLists.txt` with the tag | It takes the texts of the release and compares the version |
+
+The README did not say which files of a folder are looked at, that TZCNT is not reported, and that the contents of an installer are not seen.
+
+The faster search from 0.1.3 was compared with a plain version of rule 5 on 300,000 random graphs with 1.8 million blocks. No difference. The names kept for called functions cannot get old, because no function is added after the first one is looked up.
+
+No alarm rule changed. On the 2,117 x64 files, and on 605 files from 32-bit packages with `--x86`, the report is that of 0.1.3 line by line, except for paths and named branches. They may be other ones because of the third finding. 1,000 more damaged copies ran under the sanitizers without a crash.
+
+One gap in a frozen rule came up and stays, see "Other known gaps": rule 7 reads four bytes of a switch that has one.
+
+The tests for `--old` run on Windows now too.
+
 ### Speed
 
 `perf` showed two causes. The search for blocks behind a check began anew for each block, and names of called functions were looked up at every call. Now a block that is settled ends the search, and the names are kept. No result changes: apart from the texts in the table above the reports on the 2,066 files and on 150 packages of the fifth measurement are the same, line by line.
@@ -532,7 +559,7 @@ Small decisions:
 - Precompiled .NET code (ReadyToRun) is not checked, because the .NET runtime looks at the processor before it uses that code.
 - Both wrong alarms of the fourth set are known-answer cases now, with the wrong answer written down as known. The test programs rebuild their causes: a table that nothing reads, and a table picked by an option that nothing sets.
 - The action downloads `rsoldcpu.exe` from the release with the same version and stops if its SHA-256 is not the one in `action.yml`. It runs on Windows runners only, because only a Windows program is released.
-- The program is built once, in the Windows job. The release job attaches that file and does not build a second one, so the released file is the tested one. It stops when the sources have changed since that build.
+- The program is built once, in the Windows job. The release job attaches that file and does not build a second one, so the released file is the tested one. It stops when the sources have changed since that build or when the version in `CMakeLists.txt` is not that of the tag.
 - The hash has to be in `action.yml` before the release exists. So the order is: Windows job, copy the hash it prints, commit, publish the release. The release job then runs the action on test programs with known answers.
 
 Known answers pass with MinGW-w64. With Clang at -O3 one of the thirteen answers is weaker, "undecided" for a switch that is only set behind a check. With MSVC all of them pass too, in the Windows job that is started by hand (about 2 minutes). There the program also checks itself and raises no alarm. Damaged input: 1,500 changed copies of one program under the address and undefined behaviour sanitizers, no crash and no hang. That run found an endless loop on damaged section sizes, now fixed. After the fix the comparison with the trial was repeated on the extension batch only (1,925 files), again without a difference.
@@ -544,6 +571,8 @@ Release 0.1.1 has the fix for tangled files, the branches named for undecided re
 Release 0.1.2 has the fixes in "Damaged and unusual files" and the option `--x86`. All known answers pass with Visual C++, as x64 and as 32-bit programs, and the program finds a file behind a path of more than 300 characters (3 minutes 50 seconds for the whole Windows job).
 
 Release 0.1.3 has the fixes and the speed of "Final audit". All known answers pass with Visual C++, as x64 and as 32-bit programs (2 minutes 19 seconds for the Windows job).
+
+Release 0.1.4 has the fixes of the second round in "Final audit". All known answers and the tests for `--old` pass with Visual C++, as x64 and as 32-bit programs (2 minutes 20 seconds for the Windows job).
 
 The sources are formatted with clang-format 18 and the settings in `.clang-format`.
 

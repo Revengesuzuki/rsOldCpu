@@ -18,8 +18,8 @@ runs:
   steps:
     - shell: bash
       env:
-        VERSION: v0.1.3
-        SHA256: "eaa4bd511dcc9c906c7c8ce78d530e187f40089a39e373a938f02797b61465b8"
+        VERSION: v0.1.4
+        SHA256: "6dcb5b9f38332d1d720d08dd67871618d72b51ef6ea2bbdf006621a0db052423"
         GH_TOKEN: ${{ github.token }}
         INPUT_PATH: ${{ inputs.path }}
         INPUT_CPU: ${{ inputs.cpu }}
@@ -45,7 +45,19 @@ runs:
         [ "$(sha256sum < "$exe" | cut -d ' ' -f 1)" = "$SHA256" ] || fail "the downloaded file has the wrong hash"
         chmod +x "$exe"
 
-        "$exe" check "${args[@]}" 2>&1 | tee "$dir/report.txt"
+        report="$dir/report.txt"
+        "$exe" check "${args[@]}" 2>&1 | tee "$report"
         code=${PIPESTATUS[0]}
-        { echo '### rsOldCpu'; echo '```'; head -c 500000 "$dir/report.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+        {
+          echo '### rsOldCpu'
+          echo '```'
+          if [ "$(wc -c < "$report")" -le 500000 ]; then
+            cat "$report"
+          else # GitHub takes 1 MB, and the last line has the numbers
+            head -c 500000 "$report"
+            printf '\n\n... the rest is in the log of this step\n\n'
+            tail -n 1 "$report"
+          fi
+          echo '```'
+        } >> "$GITHUB_STEP_SUMMARY"
         exit "$code"
