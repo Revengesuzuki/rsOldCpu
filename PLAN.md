@@ -1,6 +1,6 @@
 # rsOldCpu plan
 
-Written 25 December 2026, last updated 27 December. Status: the third rule set passed the accuracy target on the fourth set (2 of 31 packages wrong, limit 3), after two rule sets had missed it. The first version gives the same verdicts as the trial. The current release is 0.1.1, in the private repository.
+Written 25 December 2026, last updated 27 December. Status: the third rule set passed the accuracy target on the fourth set (2 of 31 packages wrong, limit 3), after two rule sets had missed it. The first version gives the same verdicts as the trial. The current release is 0.1.2, in the private repository.
 
 rsOldCpu answers one question about a Windows release: will this build still start on the oldest processor you promise? It lists newer CPU instructions per function, looks for a CPU check in front of them, and compares the result with the previous release.
 
@@ -421,6 +421,28 @@ Right are 29. They are POPCNT or LZCNT in library code (13), files built for AVX
 
 What follows: no second blind set before 20 January, as written above. The four causes are known, so a later attempt can start with them. The second list has not been opened and can be used then.
 
+## Damaged and unusual files, 0.1.2
+
+Written on 27 December 2026. No alarm rule changed. The report on 2,066 files from 196 Python packages is the same as that of 0.1.1, line by line, except for the last line of five files that have no unwind table.
+
+| Bug in 0.1.1 | Now |
+|---|---|
+| A program packed with UPX passed with "nothing newer found" and exit code 0, although its own code was never seen | "not checked". The sign is a start in a writable section and an empty section for code next to it. |
+| ARM64EC files say x64 in their header. Their ARM code was read as x64 code. Of seven such files from two public packages four passed with "nothing newer found". | "not checked", recognised by the pointer in the load configuration |
+| With `--old`, only the first 20 findings of a file are printed, and new ones could be among the hidden ones | New findings come first |
+| `App.dll` and `app.dll` did not match with `--old`, so old problems counted as new | They match |
+| With `--old`, nothing said that the previous release has no such file | A note says it |
+| A file without an unwind table had "decoded 0.0% of the listed code" | "no unwind table to compare with" |
+| Whole files were read into memory, installers of several GB too | Only the part that belongs to the program |
+| A library of 290 MB needed more than 6 GB of memory | 3.6 GB. Two other large files need a third less than before. |
+| One function with 20,000 tests in a row took 39 seconds, and the time grows with the square of that number | The program gives up after a number of steps that depends on the file size and says "not checked". No file in the packages needed more than 40% of the smallest limit. |
+| Control characters in the names of exports went to the terminal and the log | Printed as `?` |
+| The search for messages could read one byte past the end of the file | It stops in time |
+| `--jobs 4x` was taken as 4 | Wrong use, exit code 2 |
+| Paths of more than 260 characters | The Windows program asks for long paths. The Windows job checks one. |
+
+Damaged copies: 4,000 of 64-bit files and 1,500 of 32-bit files under the address and undefined behaviour sanitizers, and 16,300 more without them. The damage went to random bytes, headers, section tables, directories, unwind tables, data, code and file length. No crash. The slowest took 24 seconds. Hand-made files with 60,000 sections, 40,000 functions that call each other, 20,000 overlapping unwind entries and 3 GB of extra data behind the program end within a second or two.
+
 ## First version (by 10 January)
 
     rsoldcpu check app.exe plugin.dll --cpu nehalem
@@ -461,6 +483,8 @@ The action was run on GitHub by the job of release 0.1.0 (36 seconds). It passed
 
 Release 0.1.1 has the fix for tangled files, the branches named for undecided results and the fix for damaged export tables. Its Windows build took 1 minute 39 seconds and all known answers pass with MSVC. `upload-artifact` v7 works there, and the release job downloaded its file and ran the action on it.
 
+Release 0.1.2 has the fixes in "Damaged and unusual files" and the option `--x86`. All known answers pass with Visual C++, as x64 and as 32-bit programs, and the program finds a file behind a path of more than 300 characters (3 minutes 50 seconds for the whole Windows job).
+
 The sources are formatted with clang-format 18 and the settings in `.clang-format`.
 
 32-bit files missed their pass mark on 27 December and stay "not checked", see "32-bit files".
@@ -473,7 +497,7 @@ The sources are formatted with clang-format 18 and the settings in `.clang-forma
 | 7 Jan | PE reader, decoder, function limits, CPU table, tests with known answers from MSVC, Clang and MinGW |
 | 9 Jan | Check detection, call paths, function pointers, MinGW start-up code |
 | 10 Jan | Release comparison, exit codes, Action, first working version: done on 26 December |
-| 20 Jan | End of development: fewer undecided files, 32-bit files if time allows |
+| 20 Jan | End of development. Fewer undecided files: tried and dropped. 32-bit files: missed their mark. What is left is bug fixes. |
 | 21 Jan on | Audit and bug fixes only |
 | 23 Jan | Final version ready |
 

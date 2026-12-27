@@ -4,7 +4,7 @@ Does your Windows release still start on the oldest processor you promise?
 
 A build can pick up newer CPU instructions without anyone deciding it: a compiler flag, a library update, a build machine that tunes for itself. The program then dies with "illegal instruction" on older machines and works on yours. rsOldCpu reads the finished `.exe` and `.dll` files, lists functions that need a newer processor, and says whether a CPU check stands in front of them. It never runs the files.
 
-Status: version 0.1.1. What comes next is in [PLAN.md](PLAN.md).
+Status: version 0.1.2. What comes next is in [PLAN.md](PLAN.md).
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/how-light.webp"><img width="100%" src="docs/images/art/how-dark.webp" alt="Three steps. Name the oldest processor you promise. The finished files are read, never run. Functions that need a newer one are listed."></picture>
 
@@ -36,10 +36,11 @@ Addresses are relative to the start of the image, in hexadecimal.
 | Option | Effect |
 |---|---|
 | `--cpu NAME` | The oldest processor you support, from `rsoldcpu cpus`. Default is `windows10`: SSE3 and CMPXCHG16B, nothing else. |
-| `--old PATH` | The previous release. Files are matched by path. Only instruction sets that the old file did not already use without a check count as problems. |
+| `--old PATH` | The previous release. Files are matched by path, upper and lower case count as the same. Only instruction sets that the old file did not already use without a check count as problems. |
 | `--all` | Lists everything. |
 | `--strict` | Files named after a processor (`codec-avx2.dll`) count too. Normally their loader does the check, so they are only mentioned. |
-| `--jobs N` | Files checked at the same time, default 2. A 57 MB library took 12 seconds and 1 GB of memory. |
+| `--x86` | Checks 32-bit files too. The rules for them missed their accuracy target: 5 of 34 packages with an alarm were wrong. |
+| `--jobs N` | Files checked at the same time, default 2. Most files take less than a second. A 31 MB program took 49 seconds, and a 290 MB library 133 seconds and 3.6 GB of memory. |
 
 | Exit code | Meaning |
 |---|---|
@@ -53,7 +54,7 @@ Addresses are relative to the start of the image, in hexadecimal.
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/action-light.webp"><img align="right" width="110" src="docs/images/art/action-dark.webp" alt=""></picture>
 
-    - uses: Revengesuzuki/rsOldCpu@v0.1.1
+    - uses: Revengesuzuki/rsOldCpu@v0.1.2
       with:
         path: |
           build/Release
@@ -84,7 +85,7 @@ The rules were frozen and then measured on 1,459 packages that nobody had looked
 - AVX-512 is one group. Code for a later AVX-512 extension is not noticed when the oldest processor has any AVX-512.
 - RDRAND, RDSEED, VAES, VPCLMULQDQ, GFNI and AVX-VNNI are only mentioned.
 - Pentium and Celeron models often lack AVX although their family has it. Choose `nehalem` or `westmere` for those.
-- 32-bit, ARM64 and .NET files are reported as not checked. So are a few large files without an unwind table, whose functions cannot be told apart.
+- 32-bit, ARM64, ARM64EC, .NET and packed files (UPX) are reported as not checked. So are a few large files without an unwind table, whose functions cannot be told apart.
 
 The rules are described in [docs/rules.md](docs/rules.md).
 
