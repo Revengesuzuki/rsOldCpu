@@ -5,6 +5,27 @@ add_test(NAME help COMMAND rsoldcpu check --help)
 add_executable(known known.cpp)
 target_link_libraries(known PRIVATE rsoldcpu_core)
 
+# Comparisons with a previous release: FILE, built by TARGET, against copies of itself
+function(with_old target file)
+  add_test(NAME old_same COMMAND rsoldcpu check --x86 ${file} --old ${file})
+  # two releases whose file names differ in case only
+  set(dir ${CMAKE_CURRENT_BINARY_DIR})
+  foreach(f old/App.exe old/Tool.dll new/app.exe new/tool.dll one/was.exe)
+    add_custom_command(OUTPUT ${dir}/${f} DEPENDS ${target} COMMAND ${CMAKE_COMMAND} -E copy ${file} ${dir}/${f})
+    list(APPEND copies ${dir}/${f})
+  endforeach()
+  add_custom_target(copies ALL DEPENDS ${copies})
+  add_test(NAME old_case COMMAND rsoldcpu check --x86 ${dir}/new --old ${dir}/old)
+  # one file against one file: the name may have changed, and the report says so
+  add_test(NAME old_renamed COMMAND rsoldcpu check --x86 ${file} --old ${dir}/one)
+  set_tests_properties(old_renamed PROPERTIES PASS_REGULAR_EXPRESSION "compared with was.exe.* 1 as in the previous")
+  add_test(NAME old_empty COMMAND rsoldcpu check --x86 ${file} --old "")
+  set_tests_properties(old_empty PROPERTIES PASS_REGULAR_EXPRESSION "--old needs a value")
+  # two files with one name are told apart by their folders
+  add_test(NAME same_name COMMAND rsoldcpu check --x86 ${dir}/new/app.exe ${dir}/old/../new/app.exe)
+  set_tests_properties(same_name PROPERTIES PASS_REGULAR_EXPRESSION "new/app.exe.*old/../new/app.exe")
+endfunction()
+
 # The test programs are Windows programs. On Windows the project's own compiler builds them, elsewhere MinGW-w64
 # and, if it is there, Clang with the MinGW-w64 libraries.
 set(fixture ${CMAKE_CURRENT_SOURCE_DIR}/fixture)
@@ -21,6 +42,7 @@ if(WIN32)
     add_test(NAME ${p}_exit COMMAND rsoldcpu check --x86 $<TARGET_FILE:${p}>)
     set_tests_properties(${p}_exit PROPERTIES WILL_FAIL TRUE)
   endforeach()
+  with_old(asks $<TARGET_FILE:asks>)
   return()
 endif()
 function(fixtures tag weak)
@@ -38,20 +60,9 @@ find_program(MINGW x86_64-w64-mingw32-g++)
 find_program(CLANG clang++)
 if(MINGW)
   fixtures(mingw "" ${MINGW})
-  add_test(NAME old_same COMMAND rsoldcpu check ${CMAKE_CURRENT_BINARY_DIR}/mingw_asks.exe
-    --old ${CMAKE_CURRENT_BINARY_DIR}/mingw_asks.exe)
   add_test(NAME old_new COMMAND rsoldcpu check ${CMAKE_CURRENT_BINARY_DIR}/mingw_asks.exe)
   set_tests_properties(old_new PROPERTIES WILL_FAIL TRUE)
-  # two releases whose file names differ in case only
-  set(dir ${CMAKE_CURRENT_BINARY_DIR})
-  foreach(f old/App.exe old/Tool.dll new/app.exe new/tool.dll)
-    add_custom_command(OUTPUT ${dir}/${f} DEPENDS ${dir}/mingw_asks.exe
-      COMMAND ${CMAKE_COMMAND} -E copy ${dir}/mingw_asks.exe ${dir}/${f})
-    list(APPEND copies ${dir}/${f})
-  endforeach()
-  add_custom_target(copies ALL DEPENDS ${copies})
-  add_dependencies(copies mingw_asks)
-  add_test(NAME old_case COMMAND rsoldcpu check ${dir}/new --old ${dir}/old)
+  with_old(mingw_asks ${CMAKE_CURRENT_BINARY_DIR}/mingw_asks.exe)
   if(CLANG)
     fixtures(clang weak ${CLANG} --target=x86_64-w64-mingw32)
   endif()

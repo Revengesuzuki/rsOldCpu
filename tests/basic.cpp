@@ -161,9 +161,61 @@ int main() {
     auto plain = two(code, 512, 512, constant);
     CHECK(Image::contentEnd(plain) == 2048 && Image::contentEnd({}) == 0);
     CHECK(check(plain, 20 << 20).verdict == Verdict::Nothing);
-    plain.resize(1100);
+    // a file that ends too early is damaged, unless only the padding behind the last section is missing
+    plain.resize(2040);
+    CHECK(check(plain).verdict == Verdict::Broken);
+    memcpy(&plain[0x170 + 8], "\x00\x01\0\0", 4);
     CHECK(check(plain).verdict == Verdict::Nothing);
+    plain.resize(1100);
+    CHECK(check(plain).verdict == Verdict::Broken && Image::contentEnd(plain) == 2048);
+    // a .NET library for every processor type has x86 in its header
+    auto net = pe(0x14c, 0x10b);
+    auto set = [&](size_t o, u32 v) { memcpy(&net[o], &v, 4); };
+    net[0x46] = 1;
+    net.resize(1536);
+    set(0x58 + 92, 16);
+    set(0x58 + 96 + 112, 0x1000);
+    for (auto [o, v] : {std::pair{8, 512}, {12, 0x1000}, {16, 512}, {20, 1024}, {36, 0x60000020}})
+        set(0x148 + o, v);
+    CHECK(check(net).why.find("--x86") != string::npos);
+    set(1024 + 16, 1);
+    CHECK(check(net).verdict == Verdict::NotChecked && check(net).why.find(".NET") == 0);
+
+    // 64 functions in a table call the same one. The report has to show the way through the last of them, and
+    // not through whichever one the compiler's hash table has at the end.
+    auto ways = two(code, 1536, 1536, constant);
+    ways.resize(8192);
+    auto dword = [&](size_t o, u32 v) { memcpy(&ways[o], &v, 4); };
+    dword(0x148 + 8, 4096);
+    dword(0x148 + 16, 4096);
+    dword(0x170 + 20, 5120);
+    dword(0x58 + 112 + 40, 0x2400); // relocations
+    dword(0x58 + 112 + 44, 8 + 2 * 64);
+    const u8 start_[] = {0x48, 0x8b, 0x05, 0xf9, 0x0f, 0, 0, 0xff, 0xd0, 0xc3}; // call the first in the table
+    std::copy(std::begin(start_), std::end(start_), ways.begin() + 1024);
+    std::fill(ways.begin() + 5120, ways.end(), u8(0));
+    dword(5120 + 0x400, 0x2000);
+    dword(5120 + 0x404, 8 + 2 * 64);
+    for (u32 k = 0; k < 64; k++) {
+        const u32 from = 0x100 + 16 * k;
+        ways[1024 + from] = 0xe8;
+        dword(1024 + from + 1, 0x800 - from - 5);
+        ways[1024 + from + 5] = 0xc3;
+        dword(5120 + 8 * k, 0x1000 + from);
+        dword(5120 + 8 * k + 4, 1);
+        const u16 entry = u16(0xa000 | 8 * k);
+        memcpy(&ways[5120 + 0x408 + 2 * k], &entry, 2);
+    }
+    const u8 newer[] = {0xc5, 0xfd, 0xef, 0xc0, 0xc3}; // vpxor ymm0, ymm0, ymm0
+    std::copy(std::begin(newer), std::end(newer), ways.begin() + 1024 + 0x800);
+    r = check(ways);
+    CHECK(r.verdict == Verdict::Alarm && r.findings.size() == 1);
+    CHECK(r.findings[0].path == (vector<string>{"1000", "table 2000", "14f0", "1800"}));
     CHECK(printable("a\n\x1b[1m\xc3\xa9") == "a??[1m\xc3\xa9");
+    // broken or overlong UTF-8, a control character with two bytes, half a pair, too large
+    CHECK(printable("\xab \xc3 \xc0\xaf \xc2\x9b") == "? ? ?? ??");
+    CHECK(printable("\xed\xa0\x80 \xe2\x82") == "??? ??" && printable("\xf4\x90\x80\x80") == "????");
+    CHECK(printable("\xe2\x82\xac \xf0\x9f\x98\x80") == "\xe2\x82\xac \xf0\x9f\x98\x80");
 
     if (!bad)
         puts("ok");
