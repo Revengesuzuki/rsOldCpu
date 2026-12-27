@@ -4,7 +4,7 @@ Does your Windows release still start on the oldest processor you promise?
 
 A build can pick up newer CPU instructions without anyone deciding it: a compiler flag, a library update, a build machine that tunes for itself. The program then dies with "illegal instruction" on older machines and works on yours. rsOldCpu reads the finished `.exe` and `.dll` files, lists functions that need a newer processor, and says whether a CPU check stands in front of them. It never runs the files.
 
-Status: version 0.1.2. What comes next is in [PLAN.md](PLAN.md).
+Status: version 0.1.3. What comes next is in [PLAN.md](PLAN.md).
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/how-light.webp"><img width="100%" src="docs/images/art/how-dark.webp" alt="Three steps. Name the oldest processor you promise. The finished files are read, never run. Functions that need a newer one are listed."></picture>
 
@@ -16,13 +16,18 @@ Status: version 0.1.2. What comes next is in [PLAN.md](PLAN.md).
     rsoldcpu check release/ --cpu x86-64-v2 --old previous-release/
     rsoldcpu cpus
 
-Example, a small test program:
+On Windows take `rsoldcpu.exe` from the releases of this repository. On other systems [build it](#build).
 
-    known.exe
-      no check found  AVX, AVX2  function 1540
+Example, a small test program with one AVX2 function:
+
+    app.exe
+      no check found  AVX, AVX2  function 1480
           runs at start-up
-          first at 1562: vpxor xmm2, xmm2, xmm2
-          path: 1410 -> 1190 -> 84e0 -> 1540
+          first at 1480: vmovdqu ymm0, [rcx]
+          path: 1410 -> 1190 -> 7b30 -> 1480
+      decoded 87.8% of the listed code, 126 functions, 3 with a jump table that could not be followed
+
+    Oldest processor: windows10. 1 files: 1 with code that has no check, 0 undecided, 0 with checks only, 0 with nothing newer.
 
 Addresses are relative to the start of the image, in hexadecimal.
 
@@ -38,9 +43,9 @@ Addresses are relative to the start of the image, in hexadecimal.
 | `--cpu NAME` | The oldest processor you support, from `rsoldcpu cpus`. Default is `windows10`: SSE3 and CMPXCHG16B, nothing else. |
 | `--old PATH` | The previous release. Files are matched by path, upper and lower case count as the same. Only instruction sets that the old file did not already use without a check count as problems. |
 | `--all` | Lists everything. |
-| `--strict` | Files named after a processor (`codec-avx2.dll`) count too. Normally their loader does the check, so they are only mentioned. |
+| `--strict` | Files named after a processor count too. Normally their loader does the check, so they are only mentioned. `codec-avx2.dll` is such a name, and so is every file or folder that ends in `_v2`, `_v3` or `_v4`. |
 | `--x86` | Checks 32-bit files too. The rules for them missed their accuracy target: 5 of 34 packages with an alarm were wrong. |
-| `--jobs N` | Files checked at the same time, default 2. Most files take less than a second. A 31 MB program took 49 seconds, and a 290 MB library 133 seconds and 3.6 GB of memory. |
+| `--jobs N` | Files checked at the same time, default 2. Most files take less than a second. A 31 MB program took 25 seconds, and a 290 MB library 85 seconds and 3.6 GB of memory. |
 
 | Exit code | Meaning |
 |---|---|
@@ -54,14 +59,14 @@ Addresses are relative to the start of the image, in hexadecimal.
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/action-light.webp"><img align="right" width="110" src="docs/images/art/action-dark.webp" alt=""></picture>
 
-    - uses: Revengesuzuki/rsOldCpu@v0.1.2
+    - uses: Revengesuzuki/rsOldCpu@v0.1.3
       with:
         path: |
           build/Release
           plugins/codec.dll
         cpu: nehalem
 
-The step fails with the exit codes above, and the report is also on the summary page of the run. It downloads the released program and checks its SHA-256 first. It needs a Windows runner.
+The step fails with the exit codes above, and the report is also on the summary page of the run. It downloads the released program and checks its SHA-256 first. It needs a Windows runner. It has only been used from workflows of this repository so far.
 
 | Input | Meaning |
 |---|---|
@@ -76,14 +81,14 @@ The step fails with the exit codes above, and the report is also on the summary 
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/measured-light.webp"><img align="right" width="110" src="docs/images/art/measured-dark.webp" alt=""></picture>
 
-The rules were frozen and then measured on 1,459 packages that nobody had looked at before. They raised an alarm in 31 of them, and 2 of the 31 were wrong. With so few alarms the true share of wrong ones can be as high as 19%. The whole measurement, including two earlier rule sets that failed, is in [PLAN.md](PLAN.md).
+The rules were frozen and then measured on 1,459 packages that nobody had looked at before. They raised an alarm in 31 of them, and 2 of the 31 were wrong. A later measurement of 1,500 packages from other places raised an alarm in 6, and all 6 were right. That makes 2 wrong ones in 37, and with so few alarms the true share can be as high as 16%. The whole measurement, including two earlier rule sets that failed, is in [PLAN.md](PLAN.md).
 
-- A quarter of the files with newer instructions stay undecided.
+- A quarter to a third of the files with newer instructions stay undecided.
 - The branches named for an undecided result are a place to start reading. In 25 results that were read, 8 named the real check.
 - It misses problems. "check found" was read for 30 files of an early sample, 28 were right and 2 could not be settled.
 - A check for the wrong feature, such as testing SSE4.1 and then using AVX, counts as a check.
 - AVX-512 is one group. Code for a later AVX-512 extension is not noticed when the oldest processor has any AVX-512.
-- RDRAND, RDSEED, VAES, VPCLMULQDQ, GFNI and AVX-VNNI are only mentioned.
+- RDRAND, RDSEED, VAES, VPCLMULQDQ, GFNI and AVX-VNNI are only mentioned. AMX, TSX, SHA-512, SM3, SM4, the other AVX extensions after AVX-VNNI and cache instructions such as CLWB are not noticed at all.
 - Pentium and Celeron models often lack AVX although their family has it. Choose `nehalem` or `westmere` for those.
 - 32-bit, ARM64, ARM64EC, .NET and packed files (UPX) are reported as not checked. So are a few large files without an unwind table, whose functions cannot be told apart.
 

@@ -1,6 +1,6 @@
 # rsOldCpu plan
 
-Written 25 December 2026, last updated 27 December. Status: the third rule set passed the accuracy target on the fourth set (2 of 31 packages wrong, limit 3), after two rule sets had missed it. The first version gives the same verdicts as the trial. The current release is 0.1.2, in the private repository.
+Written 25 December 2026, last updated 27 December. Status: the third rule set passed the accuracy target on the fourth set (2 of 31 packages wrong, limit 3), after two rule sets had missed it. The first version gives the same verdicts as the trial. The current release is 0.1.3, in the private repository.
 
 rsOldCpu answers one question about a Windows release: will this build still start on the oldest processor you promise? It lists newer CPU instructions per function, looks for a CPU check in front of them, and compares the result with the previous release.
 
@@ -456,6 +456,51 @@ Written on 27 December 2026. The rules are frozen and stay as they are, whatever
 - Counted are packages with an alarm in a file whose path does not name a CPU level. One such file of each is read, picked at random with seed 4: the path to the first listed function and the tests on it.
 - Wrong or not settled by reading counts as wrong. The target is the old one, at most 1 in 10.
 
+### Fifth measurement: result
+
+Measured and read on 27 December 2026 with the frozen sources. **6 packages with an alarm, none of them wrong.** All 1,500 packages were used up before 20 alarms were reached, so this says little by itself: with 6 alarms the true share of wrong ones can be as high as 39% (95% limit). Together with the fourth set it is 2 of 37, at most 16%.
+
+| | |
+|---|---|
+| Packages opened | 1,500, of which 168 had no new Windows file, were too large or could not be downloaded |
+| x64 files checked | 3,767 |
+| Contain newer instructions | 910 |
+| Every use behind a check | 517 |
+| Undecided | 300 (33%, more than the 25% of the fourth set) |
+| No caller found | 87 |
+| Alarms | 6 files in 6 packages |
+| Not checked | 361 32-bit files, 168 .NET, 6 damaged, 5 ARM64, 1 packed, 1 without an unwind table |
+
+Right are four libraries built for AVX (in two of them the first listed function is an initialiser), an exported function with AES instructions and a memory allocator that runs POPCNT at start-up. No path had a test for the CPU. The files were read, not run. The six damaged files have a section behind the 2 GB limit.
+
+### First round: every source file read again
+
+Seven findings. The first three have a test that fails with 0.1.2.
+
+| Finding in 0.1.2 | Now |
+|---|---|
+| `submit.exe` and `frozen3.dll` counted as named after a processor, because "submit" has "bmi" in it and "frozen3" has "zen3". Their alarms were mentioned only, and the exit code was 0. | "bmi" and "zen" count at the beginning of a word only, and "sapphire" only as "sapphirerapids". No alarm of the fourth set had such a name, so its result does not change. |
+| "check: branch at" named the first check of the calling function, even when another one guards the code. That was so for 11,322 lines of the report on the 2,066 files. | The nearest check that decides whether the code runs |
+| `rsoldcpu check --help` was wrong use | Prints the help |
+| The summary did not say that files named after a processor are not counted | It does, and names `--strict` |
+| "32-bit x86" gave no hint | It names `--x86` |
+| The README did not say that AMX, TSX, SHA-512 and some others are not noticed | Listed under "How far to trust it" |
+| The example in the README left out two lines of the output, and nothing said where the Windows program comes from | Both corrected |
+
+The commands and exit codes in the README were tried with a build of the 0.1.2 sources on Linux. On Windows the release job ran the released program through the action: a clean program, one with a problem, and the same one with `old`. The other commands were not tried with the released Windows file.
+
+### Speed
+
+`perf` showed two causes. The search for blocks behind a check began anew for each block, and names of called functions were looked up at every call. Now a block that is settled ends the search, and the names are kept. No result changes: apart from the texts in the table above the reports on the 2,066 files and on 150 packages of the fifth measurement are the same, line by line.
+
+| File | 0.1.2 | 0.1.3 |
+|---|---|---|
+| Program, 31 MB | 49 s | 25 s |
+| Video library, 8 MB, the slowest in the runs with damaged files | 14 s | 6 s |
+| Library, 290 MB | 133 s | 85 s |
+
+3,000 more damaged copies ran under the sanitizers without a crash.
+
 ## First version (by 10 January)
 
     rsoldcpu check app.exe plugin.dll --cpu nehalem
@@ -497,6 +542,8 @@ The action was run on GitHub by the job of release 0.1.0 (36 seconds). It passed
 Release 0.1.1 has the fix for tangled files, the branches named for undecided results and the fix for damaged export tables. Its Windows build took 1 minute 39 seconds and all known answers pass with MSVC. `upload-artifact` v7 works there, and the release job downloaded its file and ran the action on it.
 
 Release 0.1.2 has the fixes in "Damaged and unusual files" and the option `--x86`. All known answers pass with Visual C++, as x64 and as 32-bit programs, and the program finds a file behind a path of more than 300 characters (3 minutes 50 seconds for the whole Windows job).
+
+Release 0.1.3 has the fixes and the speed of "Final audit". All known answers pass with Visual C++, as x64 and as 32-bit programs (2 minutes 19 seconds for the Windows job).
 
 The sources are formatted with clang-format 18 and the settings in `.clang-format`.
 
