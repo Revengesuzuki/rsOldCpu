@@ -38,6 +38,6 @@ struct FileReport {
 };
 
 const char *resultName(Result r);
-// X86: also check 32-bit files, whose rules are not measured yet
+// X86: also check 32-bit files, whose rules missed the accuracy target
 FileReport checkFile(const std::filesystem::path &path, const string &name, IsaSet has, bool x86 = false);
 bool namedAfterCpu(const string &path);

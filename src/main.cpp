@@ -19,7 +19,7 @@ static const char usage[] =
     "  --old PATH     previous release; only what it did not have counts as a problem\n"
     "  --all          also list functions behind a check and functions without a caller\n"
     "  --strict       files named after a processor or instruction set count as problems too\n"
-    "  --x86          also check 32-bit files; the rules for them are not measured yet\n"
+    "  --x86          also check 32-bit files; about 1 in 7 alarms there is wrong\n"
     "  --jobs N       files checked at the same time (default: 2)\n"
     "\n"
     "Exit code: 0 no problem found, 1 problem found, 2 something could not be checked.\n"
@@ -141,7 +141,7 @@ static void print(const FileReport &r, const FileReport *old, bool all) {
     if (r.listed)
         printf("  decoded %.1f%% of the listed code, %zu functions", r.decoded, r.functions);
     else
-        printf("  32-bit file, %zu functions, rules not measured yet", r.functions);
+        printf("  32-bit file, %zu functions, about 1 in 7 alarms in such files is wrong", r.functions);
     if (r.unresolved)
         printf(", %zu with a jump table that could not be followed", r.unresolved);
     printf("\n");
