@@ -113,11 +113,16 @@ bool Image::load(vector<u8> bytes) {
         // no section reaches past 2 GB, and none has more content than the file
         if (u64(x.va) + std::max(x.vsz, x.rsz) > 0x7fffffff)
             return false;
+        // the padding behind the last section may be missing, its content may not
+        const u32 content = x.vsz ? std::min(x.vsz, x.rsz) : x.rsz;
+        cut |= x.raw && content && u64(x.raw) + content > f.size();
         x.rsz = x.raw < f.size() ? (u32)std::min<u64>(x.rsz, f.size() - x.raw) : 0;
         x.x = c & 0x20000000;
         x.w = c & 0x80000000;
         s.push_back(x);
     }
+    if (cut)
+        return false;
     // ARM64EC files call themselves x64 files and hold ARM code. They carry a table that no x64 file has.
     u32 known = 0;
     u64 hybrid = 0;

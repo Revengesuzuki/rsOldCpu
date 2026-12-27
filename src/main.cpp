@@ -218,6 +218,8 @@ static int run(vector<string> args) {
         else if (a == "--cpu" || a == "--old") {
             if (!value(a == "--cpu" ? cpu : old))
                 return fail(a + " needs a value");
+            if (a == "--old" && old.empty()) // an unset variable in a script must not turn the comparison off
+                return fail("--old needs a value");
         } else if (a == "--jobs") {
             if (!value(n) || n.empty() || n.size() > 2 || n.find_first_not_of("0123456789") != string::npos ||
                 (jobs = (unsigned)strtoul(n.c_str(), nullptr, 10)) == 0 || jobs > 64)
@@ -247,7 +249,11 @@ static int run(vector<string> args) {
     std::map<Verdict, int> count;
     int problems = 0, named = 0, same = 0, unread = 0;
     bool lost = false;
-    for (auto &r : now) {
+    std::map<string, int> times; // files from different folders can have the same name
+    for (auto &r : now)
+        times[r.name]++;
+    for (size_t k = 0; k < now.size(); k++) {
+        FileReport &r = now[k];
         const FileReport *o = nullptr;
         for (auto &t : then)
             if (pair || t.name == r.name || (!o && folded(t.name) == folded(r.name))) {
@@ -261,9 +267,14 @@ static int run(vector<string> args) {
             r.remarks.push_back("the previous file could not be checked: " + o->why);
             o = nullptr;
         }
+        if (o && folded(o->name) != folded(r.name))
+            r.remarks.push_back("compared with " + printable(o->name) +
+                                ", the only file of the previous release");
         FileReport none;
         if (!old.empty() && !o)
             o = &none;
+        if (times[r.name] > 1)
+            r.name = utf8(files[k].path);
         print(r, o, all);
         count[r.verdict]++;
         lost |= r.verdict == Verdict::Broken;

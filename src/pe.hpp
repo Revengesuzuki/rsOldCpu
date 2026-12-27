@@ -27,7 +27,8 @@ struct Image {
     u64 base = 0;
     u32 dir[16][2]{};
     enum class Kind { Broken, NotPe, X64, X86, Arm64, Arm64Ec, Other } kind = Kind::Broken;
-    u32 step = 8; // size of a pointer
+    u32 step = 8;     // size of a pointer
+    bool cut = false; // the file ends before its last section does, as after a download that broke off
 
     // Reads the headers. False unless the file is an x64 or x86 program or library.
     bool load(vector<u8> bytes);

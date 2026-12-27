@@ -2,6 +2,14 @@
 #include "analysis.hpp"
 #include <algorithm>
 
+// The order in an unordered set differs from one compiler to the next, and it would decide which of several
+// ways to a function the report shows.
+static vector<u32> sorted(const std::unordered_set<u32> &set) {
+    vector<u32> all(set.begin(), set.end());
+    std::sort(all.begin(), all.end());
+    return all;
+}
+
 // Can some outcome of the feature tests keep block B from running? Least fixpoint of
 // "B stays reachable": any successor at an ordinary branch, every successor at a feature branch.
 void Analysis::guards(Fn &f, vector<char> &tb, int en) {
@@ -39,7 +47,7 @@ void Analysis::solve(Fn &f, vector<char> &tb, int en, vector<char> &out) {
         for (int s : suc[b])
             pre[s].push_back(b);
     }
-    vector<char> liveArguments(n), easy(n);
+    vector<char> live(n), easy(n);
     auto walk = [&](vector<char> &v, bool stop) {
         vector<int> st{en};
         v[en] = 1;
@@ -55,7 +63,7 @@ void Analysis::solve(Fn &f, vector<char> &tb, int en, vector<char> &out) {
                 }
         }
     };
-    walk(liveArguments, false);
+    walk(live, false);
     walk(easy, true);
     // Block B goes backwards to every block that cannot avoid it. What one of those cannot avoid, B gets as
     // well, so a block that has been settled as reachable ends the search. A block with one way in shares the
@@ -65,7 +73,7 @@ void Analysis::solve(Fn &f, vector<char> &tb, int en, vector<char> &out) {
     vector<char> known = easy;
     auto settle = [&](int B) {
         known[B] = 1;
-        if (!liveArguments[B])
+        if (!live[B])
             return false;
         for (int p : pre[B])
             if (open[p] && !feat[p])
@@ -322,7 +330,7 @@ void Analysis::findInitialisers() {
             for (auto &x : b.code)
                 if (x.table && x.op == Op::CallIndirect)
                     called.insert(x.ref);
-    for (u32 a : relocs) {
+    for (u32 a : sorted(relocs)) {
         u64 m, v;
         const u32 step = image.step;
         const u64 none = x86() ? 0xffffffff : ~0ull;
@@ -394,7 +402,7 @@ void Analysis::collectGlobals() {
                         (x.mn == ZYDIS_MNEMONIC_MOV || x.mn == ZYDIS_MNEMONIC_PUSH ||
                          x.mn == ZYDIS_MNEMONIC_CALL || x.mn == ZYDIS_MNEMONIC_JMP))
                         nodes.insert(u32(x.disp) + 4);
-    for (u32 a : relocs)
+    for (u32 a : sorted(relocs))
         if (!image.exec(a))
             slots[nodeOf(a)].push_back(a);
 }

@@ -33,11 +33,27 @@ static string hex(u32 v) {
     return t;
 }
 
-// Names come from the file and are printed, so they must not break lines or control a terminal
+// Names come from the file and are printed, so they must not break lines, control a terminal or stop a
+// program that reads the report as UTF-8
 string printable(string s) {
-    for (char &c : s)
-        if ((unsigned char)c < 32 || c == 127)
-            c = '?';
+    for (size_t k = 0; k < s.size();) {
+        const u8 c = (u8)s[k];
+        const size_t more = c < 0xc2 || c > 0xf4 ? 0 : c < 0xe0 ? 1 : c < 0xf0 ? 2 : 3;
+        u32 v = more ? c & (0x3f >> more) : c;
+        bool good = c < 0x80 || more;
+        for (size_t j = 1; j <= more && good; j++) {
+            good = k + j < s.size() && ((u8)s[k + j] & 0xc0) == 0x80;
+            if (good)
+                v = v << 6 | ((u8)s[k + j] & 0x3f);
+        }
+        good = good && v >= 32 && (v < 127 || v > 0x9f) &&
+               (more < 2 || v >= (more == 2 ? 0x800u : 0x10000u)) && (v < 0xd800 || v > 0xdfff) &&
+               v <= 0x10ffff;
+        if (good) {
+            k += more + 1;
+        } else
+            s[k++] = '?';
+    }
     return s;
 }
 
@@ -253,10 +269,14 @@ FileReport checkFile(const std::filesystem::path &path, const string &name, IsaS
     }
     Analysis a;
     a.allow = has;
-    if (!a.image.load(std::move(bytes)) || (a.image.kind == Image::Kind::X86 && !x86)) {
+    const bool loaded = a.image.load(std::move(bytes));
+    // most .NET libraries say x86 in their header and run on every processor type
+    const bool net = loaded && (a.image.managed() || a.image.readyToRun());
+    if (!loaded || (a.image.kind == Image::Kind::X86 && !x86 && !net)) {
         using K = Image::Kind;
         r.verdict = a.image.kind == K::Broken ? Verdict::Broken : Verdict::NotChecked;
-        r.why = a.image.kind == K::Broken    ? "damaged PE file"
+        r.why = a.image.cut                  ? "damaged, a part of the file is missing"
+                : a.image.kind == K::Broken  ? "damaged PE file"
                 : a.image.kind == K::NotPe   ? "not a Windows program"
                 : a.image.kind == K::X86     ? "32-bit x86, see --x86"
                 : a.image.kind == K::Arm64   ? "ARM64"
@@ -264,7 +284,7 @@ FileReport checkFile(const std::filesystem::path &path, const string &name, IsaS
                                              : "another processor type";
         return r;
     }
-    if (a.image.managed() || a.image.readyToRun()) {
+    if (net) {
         r.verdict = Verdict::NotChecked;
         r.why = a.image.readyToRun() ? ".NET code compiled ahead, the .NET runtime checks it before use"
                                      : ".NET code only, compiled on the user's machine";

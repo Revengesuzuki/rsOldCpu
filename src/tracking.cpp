@@ -352,7 +352,7 @@ void Analysis::spill(std::unordered_map<i64, Val> &m, i64 a, Val v) {
     }
 }
 
-// R2: a switch whose every change happens behind a CPU check tells the same as the check
+// Rule 7: a switch whose every change happens behind a CPU check tells the same as the check
 void Analysis::switches() {
     for (size_t i = 0; i < globalWrites.size();) {
         size_t j = i;
@@ -382,8 +382,6 @@ void Analysis::switches() {
 void Analysis::addCpuGlobal(i64 a) {
     if (a <= 0 || a > image.size)
         return;
-    if (relocs.count(a) && false)
-        return;
     if (cpuGlobals.insert(u32(a)).second)
         changed = true;
 }
@@ -393,7 +391,7 @@ void Analysis::addCpuGlobal(i64 a) {
 bool Analysis::maybeFeatureTest(Blk &b) {
     auto &l = b.code.back();
     if (l.op == Op::JmpIndirect && b.next.size() > 1)
-        return true; // switch, maybeFeatureTest over CPU levels
+        return true; // switch, maybe over CPU levels
     if (l.op != Op::Jcc || b.code.size() < 2)
         return false;
     int ci = (int)b.code.size() - 2;
@@ -1044,7 +1042,7 @@ void Walk::run(bool rec) {
         }
     }
     A.guards(f, tb, en);
-    // A.newer code behind another module's flags: the program does ask about the CPU
+    // newer code behind another module's flags: the program does ask about the CPU
     if (rec && fgn)
         for (auto &b : f.blocks)
             for (auto &x : b.code) {
