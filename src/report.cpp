@@ -19,10 +19,11 @@ const char *resultName(Result r) {
 }
 
 bool namedAfterCpu(const string &path) {
-    static const std::regex r(
-        "avx|sse4|ssse3|_v[234]\\b|shani|aesni|clmul|bmi|haswell|skylake|sandybridge|ivybridge|"
-        "icelake|alderlake|cannonlake|cascadelake|cooperlake|sapphire|nehalem|zen[0-9]|piledriver",
-        std::regex::icase);
+    static const std::regex r("avx|sse4|ssse3|_v[234]\\b|shani|aesni|clmul|bmi[12]|(^|[^a-z])bmi|haswell|"
+                              "skylake|sandybridge|ivybridge|"
+                              "icelake|alderlake|cannonlake|cascadelake|cooperlake|sapphirerapids|nehalem|(^|"
+                              "[^a-z])zen[0-9]|piledriver",
+                              std::regex::icase);
     return std::regex_search(path, r);
 }
 
@@ -92,37 +93,6 @@ static string label(const Analysis &a, u32 rva) {
            (a.initialisers.count(rva) ? " (initialiser)" : "");
 }
 
-// Who calls it, up to start-up or the first caller nobody calls. With CHECK, stop at the branch that guards
-// it.
-static vector<string> callPath(const Analysis &a, const Fn &f, bool plain, u32 *check) {
-    vector<string> path{label(a, f.a)};
-    std::set<u32> seen{f.a};
-    for (const Fn *g = &f;;) {
-        u32 up = plain ? g->plainFrom : g->from;
-        if (!up)
-            break;
-        if (!a.indexOf.count(up)) { // a pointer table
-            path.push_back("table " + hex(up));
-            auto it = a.nodeFrom.find(up);
-            if (it == a.nodeFrom.end() || !a.indexOf.count(it->second))
-                break;
-            up = it->second;
-        }
-        if (!seen.insert(up).second)
-            break;
-        g = &a.functions[a.indexOf.at(up)];
-        path.push_back(label(a, up));
-        if (check && g->level != 1) {
-            for (auto &b : g->blocks)
-                if (b.test && !*check)
-                    *check = b.code.back().rva;
-            break;
-        }
-    }
-    std::reverse(path.begin(), path.end());
-    return path;
-}
-
 // Does one outcome of the branch at the end of block TEST keep block TARGET from running?
 static bool decides(const Fn &f, int entry, int test, int target) {
     vector<int> outcomes = f.blocks[test].next;
@@ -147,12 +117,10 @@ static bool decides(const Fn &f, int entry, int test, int target) {
     return false;
 }
 
-// The nearest possible feature test that decides whether block TARGET runs, or -1. When only several of them
-// together decide, the nearest one.
-static int testBefore(const Fn &f, int target) {
-    if (!f.blocks[target].soft)
-        return -1;
-    int entry = 0, nearest = -1, tries = 0;
+// The nearest block with KIND, a test or a possible one, that decides whether block TARGET runs, or -1. When
+// only several of them together decide, the nearest one.
+static int nearest(const Fn &f, int target, bool Blk::*kind) {
+    int entry = 0, near = -1, tries = 0;
     for (size_t b = 0; b < f.blocks.size(); b++)
         if (f.blocks[b].a == f.a)
             entry = (int)b;
@@ -165,14 +133,61 @@ static int testBefore(const Fn &f, int target) {
                 continue;
             seen[p] = 1;
             back.push_back(p);
-            if (!f.blocks[p].maybe)
+            if (!(f.blocks[p].*kind))
                 continue;
-            if (nearest < 0)
-                nearest = p;
+            if (near < 0)
+                near = p;
             if (tries++ < 100 && decides(f, entry, p, target))
                 return p;
         }
-    return nearest;
+    return near;
+}
+
+static int testBefore(const Fn &f, int target) {
+    return f.blocks[target].soft ? nearest(f, target, &Blk::maybe) : -1;
+}
+
+// The branch that keeps block TARGET from running, for blocks behind a check
+static u32 checkBefore(const Fn &f, int target) {
+    int t = nearest(f, target, &Blk::test);
+    return t < 0 ? 0 : f.blocks[t].code.back().rva;
+}
+
+// Who calls it, up to start-up or the first caller nobody calls. With CHECK, stop at the branch that guards
+// it.
+static vector<string> callPath(const Analysis &a, const Fn &f, bool plain, u32 *check) {
+    vector<string> path{label(a, f.a)};
+    std::set<u32> seen{f.a};
+    for (const Fn *g = &f;;) {
+        u32 up = plain ? g->plainFrom : g->from;
+        if (!up)
+            break;
+        if (!a.indexOf.count(up)) { // a pointer table
+            path.push_back("table " + hex(up));
+            auto it = a.nodeFrom.find(up);
+            if (it == a.nodeFrom.end() || !a.indexOf.count(it->second))
+                break;
+            up = it->second;
+        }
+        if (!seen.insert(up).second)
+            break;
+        const u32 from = g->a;
+        g = &a.functions[a.indexOf.at(up)];
+        path.push_back(label(a, up));
+        if (check && g->level != 1) {
+            const u32 below = a.indexOf.count(from) ? from : 0;
+            for (auto *uses : {&g->calls, &g->ptrs})
+                for (auto &[block, target] : *uses)
+                    if (target == below && block >= 0 && g->blocks[block].guard && !*check)
+                        *check = checkBefore(*g, block);
+            for (auto &b : g->blocks)
+                if (b.test && !*check)
+                    *check = b.code.back().rva;
+            break;
+        }
+    }
+    std::reverse(path.begin(), path.end());
+    return path;
 }
 
 // The same for the place where F calls TO or takes its address. -1 as well when one such place has no test.
@@ -243,7 +258,7 @@ FileReport checkFile(const std::filesystem::path &path, const string &name, IsaS
         r.verdict = a.image.kind == K::Broken ? Verdict::Broken : Verdict::NotChecked;
         r.why = a.image.kind == K::Broken    ? "damaged PE file"
                 : a.image.kind == K::NotPe   ? "not a Windows program"
-                : a.image.kind == K::X86     ? "32-bit x86"
+                : a.image.kind == K::X86     ? "32-bit x86, see --x86"
                 : a.image.kind == K::Arm64   ? "ARM64"
                 : a.image.kind == K::Arm64Ec ? "ARM64EC, which runs on ARM64 processors only"
                                              : "another processor type";
@@ -387,6 +402,10 @@ FileReport checkFile(const std::filesystem::path &path, const string &name, IsaS
         if (d.at)
             d.text = disassemble(a, d.at);
         if (d.result == Result::CheckFound) {
+            for (size_t b = 0; b < f->blocks.size() && f->level != 1; b++)
+                for (auto &x : f->blocks[b].code)
+                    if (x.rva == d.at && !d.check)
+                        d.check = checkBefore(*f, (int)b);
             for (auto &b : f->blocks)
                 if (b.test && !d.check && f->level != 1)
                     d.check = b.code.back().rva;

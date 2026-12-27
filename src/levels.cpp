@@ -57,33 +57,66 @@ void Analysis::solve(Fn &f, vector<char> &tb, int en, vector<char> &out) {
     };
     walk(liveArguments, false);
     walk(easy, true);
+    // Block B goes backwards to every block that cannot avoid it. What one of those cannot avoid, B gets as
+    // well, so a block that has been settled as reachable ends the search. A block with one way in shares the
+    // answer of the block in front of it.
     vector<int> cnt(n), mark(n, -1);
-    for (int B = 0; B < n; B++) {
-        if (easy[B])
-            continue;
-        if (!liveArguments[B]) {
-            out[B] = 1;
-            continue;
+    vector<char> open = easy; // settled: nothing keeps it from running
+    vector<char> known = easy;
+    auto settle = [&](int B) {
+        known[B] = 1;
+        if (!liveArguments[B])
+            return false;
+        for (int p : pre[B])
+            if (open[p] && !feat[p])
+                return true;
+        if (pre[B].size() == 1 && B != en) {
+            int p = pre[B][0];
+            if (feat[p] && (leave[p] || suc[p].size() > 1))
+                return false;
+            if (known[p] && p != B)
+                return open[p] != 0;
         }
-        vector<int> st{B};
+        vector<int> st{B}, touched;
         mark[B] = B;
-        std::unordered_map<int, int> c;
-        while (!st.empty() && mark[en] != B) {
+        bool reached = B == en;
+        while (!st.empty() && !reached) {
             int b = st.back();
             st.pop_back();
             spend(1);
             for (int p : pre[b]) {
                 if (mark[p] == B)
                     continue;
-                if (feat[p] && (leave[p] || ++c[p] < (int)suc[p].size()))
-                    continue;
+                if (feat[p]) {
+                    if (!cnt[p])
+                        touched.push_back(p);
+                    if (leave[p] || ++cnt[p] < (int)suc[p].size())
+                        continue;
+                }
                 mark[p] = B;
                 st.push_back(p);
+                reached |= p == en || open[p];
             }
         }
-        if (mark[en] != B)
-            out[B] = 1;
-    }
+        for (int p : touched)
+            cnt[p] = 0;
+        return reached;
+    };
+    // in the order in which the blocks are reached, so that the block in front is settled first
+    vector<int> order{en};
+    vector<char> listed(n);
+    listed[en] = 1;
+    for (size_t k = 0; k < order.size(); k++)
+        for (int s : suc[order[k]])
+            if (!listed[s]) {
+                listed[s] = 1;
+                order.push_back(s);
+            }
+    for (int b : order)
+        if (!known[b])
+            open[b] = settle(b);
+    for (int b = 0; b < n; b++)
+        out[b] = !open[b];
 }
 
 void Analysis::run() {
@@ -421,12 +454,12 @@ bool Analysis::needsTracking(Fn &f) {
                 auto p = outPointers.find(x.tgt);
                 if (p != outPointers.end() && !p->second.empty())
                     return true;
-                if (x.op == Op::Call && featImport(importThunk(x.tgt)))
+                if (x.op == Op::Call && callee(x.tgt).feature)
                     return true;
             }
             if (x.op == Op::CallIndirect && x.glob && imports_.count(x.disp) && featImport(imports_[x.disp]))
                 return true;
-            if (x.op == Op::Call && exports_.count(x.tgt) && featImport(exports_[x.tgt]))
+            if (x.op == Op::Call && callee(x.tgt).exported)
                 return true;
             if (x.glob && x.mr && relocs.count(u32(x.disp))) {
                 u64 v;

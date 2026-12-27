@@ -149,7 +149,15 @@ struct Analysis {
     vector<vector<std::pair<bool, u32>>> queue = vector<vector<std::pair<bool, u32>>>(5);
     bool asksOther = false, changed = false, again = false, alias = false;
     u32 farthest = 0; // end of the code read so far
-    u64 steps = 0;    // blocks and instructions visited while following CPU information
+    struct Callee { // what a direct call goes to, kept because the same functions are called again and again
+        string import;
+        bool feature, exported,
+            foreign; // by its name: tells about the CPU, as import or export; in otherModules
+        int index;   // in FUNCTIONS, or -1
+    };
+    std::unordered_map<u32, Callee> callees;
+    const Callee &callee(u32 t);
+    u64 steps = 0; // blocks and instructions visited while following CPU information
 
     // Of 2,033 files the slowest needed 375 million steps, and a library of 290 MB 600 million
     void spend(u64 n) {

@@ -1,6 +1,7 @@
 // Follows CPU information through the code: registers, stack, globals, arguments, return values
 #include "analysis.hpp"
 #include <algorithm>
+#include <bit>
 
 // One pass over one function. Colours say where a value comes from: 1 CPUID or a CPU flag, 2 4 8 16 whatever
 // argument 1 to 4 holds, 32 memory an argument points to, 64 address of another module's variable, 128 a
@@ -52,6 +53,20 @@ bool Analysis::otherModuleThunk(u32 t) {
         return false;
     auto &x = functions[it->second].blocks[0].code[0];
     return x.op == Op::JmpIndirect && x.glob && otherModules.count(u32(x.disp));
+}
+
+const Analysis::Callee &Analysis::callee(u32 t) {
+    if (auto it = callees.find(t); it != callees.end())
+        return it->second;
+    Callee c;
+    c.import = importThunk(t);
+    c.feature = featImport(c.import);
+    auto e = exports_.find(t);
+    c.exported = e != exports_.end() && featImport(e->second);
+    c.foreign = otherModuleThunk(t);
+    auto f = indexOf.find(t);
+    c.index = f == indexOf.end() ? -1 : f->second;
+    return callees.emplace(t, std::move(c)).first->second;
 }
 
 u32 Analysis::nodeOf(i64 a) {
@@ -260,10 +275,8 @@ bool Analysis::zeroSwitch(Blk &b) {
 }
 
 bool Analysis::isCpuGlobal(i64 a) {
-    for (int k = 0; k < 4; k++)
-        if (cpuGlobals.count(u32(a - k)))
-            return true;
-    return false;
+    auto it = cpuGlobals.upper_bound(u32(a));
+    return it != cpuGlobals.begin() && u32(a) - *--it < 4;
 }
 
 // x86: a variable that starts as 0 and is never written by its address
@@ -516,7 +529,7 @@ void Walk::store(Val a, u8 c) {
 }
 
 void Walk::pass(u32 t, bool tail) {
-    if (!t || !A.indexOf.count(t))
+    if (!t || A.callee(t).index < 0)
         return;
     u32 m = 0;
     for (int i = 0; i < 4; i++) {
@@ -542,7 +555,7 @@ void Walk::pass(u32 t, bool tail) {
                     A.argMemory[t].size() < 64 && A.argMemory[t].insert(i * 0x100000 + z - v.v).second)
                     A.changed = true;
     }
-    u32 live = A.liveArguments(A.functions[A.indexOf[t]]);
+    u32 live = A.liveArguments(A.functions[A.callee(t).index]);
     m &= A.x86() ? 14 | (live >> 1 & 1) : live;
     u32 &o = A.argColours[t];
     if ((o | m) != o) {
@@ -599,18 +612,20 @@ void Walk::select(const Ins &x, bool ha, Val a, u8 c) {
 
 void Walk::call(const Ins &x, bool ha, Val a) {
     auto &b = f.blocks[k];
-    string nm;
+    static const Analysis::Callee nobody{"", false, false, false, -1};
+    const Analysis::Callee &to = x.op == Op::Call && x.tgt ? A.callee(x.tgt) : nobody;
+    string nm = to.import;
+    bool feature = to.feature;
     u32 t = 0;
     u8 o = 0;
     if (x.op == Op::Call) {
         t = x.tgt;
-        nm = A.importThunk(t);
         pass(t);
         o = returned(t);
     } else if (x.glob) {
         auto q = A.imports_.find(x.disp);
         if (q != A.imports_.end())
-            nm = q->second;
+            nm = q->second, feature = A.featImport(nm);
     }
     if (x.op == Op::CallIndirect && nm.empty()) {
         i64 sl = x.mr ? (ha && a.k == 1 ? a.v : 0) : (x.dst < 16 && s.r[x.dst].k == 4 ? s.r[x.dst].v : 0);
@@ -619,9 +634,9 @@ void Walk::call(const Ins &x, bool ha, Val a) {
             v < A.image.base + A.image.size)
             o |= returned(u32(v - A.image.base));
     }
-    if (t && A.exports_.count(t) && A.featImport(A.exports_[t]))
+    if (to.exported)
         o |= 1;
-    if (A.featImport(nm) && nm == "IsProcessorFeaturePresent") {
+    if (feature && nm == "IsProcessorFeaturePresent") {
         i64 w = -1;
         for (auto &y : b.code) {
             if (&y == &x)
@@ -630,9 +645,9 @@ void Walk::call(const Ins &x, bool ha, Val a) {
                 w = (y.op == Op::Mov && y.imm) ? y.iv : -1;
         }
         if (w == 23)
-            nm.clear();
+            feature = false;
     }
-    if (A.featImport(nm)) {
+    if (feature) {
         o = 1;
         if (nm[0] != 'I' && nm[0] != 'G')
             for (int i = 0; i < 4; i++)
@@ -640,11 +655,11 @@ void Walk::call(const Ins &x, bool ha, Val a) {
                     for (int z = 0; z < 64; z += 4)
                         store({v.k, v.v + z}, 1);
     }
-    if (x.op == Op::Call ? A.otherModuleThunk(t) : x.glob && A.otherModules.count(u32(x.disp)))
+    if (x.op == Op::Call ? to.foreign : x.glob && A.otherModules.count(u32(x.disp)))
         o |= 128;
     u32 cl = 0xf07;
-    if (t && A.indexOf.count(t))
-        cl = A.clobbered(A.functions[A.indexOf[t]]);
+    if (to.index >= 0)
+        cl = A.clobbered(A.functions[to.index]);
     for (int i = 0; i < 4; i++)
         refer(argument(i).first);
     if (A.x86())
@@ -736,8 +751,8 @@ void Walk::instruction(const Ins &x) {
         break;
     }
     if (flow) {
-        for (int q = 0; q < 16; q++)
-            if (q != 4 && (x.rd >> q & 1) && !((ad >> q & 1) && !(x.dst == q || x.src == q)))
+        for (u32 left = x.rd & 0xffef; left; left &= left - 1)
+            if (int q = std::countr_zero(left); !(ad >> q & 1) || x.dst == q || x.src == q)
                 c |= s.c[q];
         if (x.mr && ha)
             c |= load(a);
@@ -859,8 +874,8 @@ void Walk::instruction(const Ins &x) {
         write(x, ha, a, sv, c);
     if (x.op != Op::Mov)
         c &= ~64;
-    for (int q = 0; q < 16; q++)
-        if (x.wr >> q & 1) {
+    for (u32 left = x.wr; left; left &= left - 1)
+        if (int q = std::countr_zero(left); true) {
             if (q == 4) {
                 // a large or aligned frame: SUB RSP, RAX after __chkstk, AND RSP, -32
                 if (x.op != Op::Mov && s.r[4].k == 2 && s.r[4].v > -0x1000000 &&
@@ -946,7 +961,14 @@ void Walk::run(bool rec) {
     size_t n = f.blocks.size();
     int en = A.entry(f);
     vector<State> in(n);
-    std::set<int> wl{en};
+    // the blocks still to do, one bit each; the first one is next
+    vector<u64> todo(n / 64 + 1);
+    size_t first = en / 64;
+    auto add = [&](size_t k) {
+        todo[k / 64] |= u64(1) << (k & 63);
+        first = std::min(first, k / 64);
+    };
+    add(en);
     tb.assign(n, 0);
     tb0.assign(n, 0);
     in[en].init = true;
@@ -966,15 +988,19 @@ void Walk::run(bool rec) {
     }
     int gi = 0;
     long budget = 60L * n + 2000;
-    while (!wl.empty() && budget-- > 0) {
-        int k = *wl.begin();
-        wl.erase(wl.begin());
+    for (;;) {
+        while (first < todo.size() && !todo[first])
+            first++;
+        if (first == todo.size() || budget-- <= 0)
+            break;
+        int k = int(first * 64) + std::countr_zero(todo[first]);
+        todo[first] &= todo[first] - 1;
         A.again = false;
         State o = block(k, in[k], false);
         if (A.again && gi++ < 200)
             for (size_t q = 0; q < n; q++)
                 if (in[q].init)
-                    wl.insert(q);
+                    add(q);
         for (int t : f.blocks[k].next) {
             State &d = in[t];
             bool ch = false;
@@ -1014,7 +1040,7 @@ void Walk::run(bool rec) {
                 }
             }
             if (ch)
-                wl.insert(t);
+                add(t);
         }
     }
     A.guards(f, tb, en);

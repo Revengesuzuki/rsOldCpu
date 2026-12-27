@@ -198,6 +198,10 @@ static int run(vector<string> args) {
     unsigned jobs = 2;
     for (size_t k = 1; k < args.size(); k++) {
         const string &a = args[k];
+        if (a == "--help" || a == "-h") {
+            fputs(usage, stdout);
+            return 0;
+        }
         auto value = [&](string &out) {
             if (k + 1 >= args.size())
                 return false;
@@ -281,7 +285,7 @@ static int run(vector<string> args) {
     if (count[Verdict::NoCaller])
         printf(", %d where nothing calls the newer code", count[Verdict::NoCaller]);
     if (named)
-        printf(", %d named after a processor", named);
+        printf(", %d named after a processor and not counted (see --strict)", named);
     if (same)
         printf(", %d as in the previous release", same);
     if (unread)
