@@ -67,6 +67,8 @@ int main() {
 
     CHECK(namedAfterCpu("codec-haswell.dll") && namedAfterCpu("x/avx2/a.dll") && namedAfterCpu("lib_v3.dll"));
     CHECK(!namedAfterCpu("driver_v31.dll") && !namedAfterCpu("codec.dll"));
+    CHECK(namedAfterCpu("bmi2/a.dll") && namedAfterCpu("a-bmi.dll") && namedAfterCpu("app_zen3.exe"));
+    CHECK(!namedAfterCpu("submit.exe") && !namedAfterCpu("Frozen3.dll") && !namedAfterCpu("sapphire.dll"));
 
     CHECK(checkFile("does-not-exist.dll", "x", 0).verdict == Verdict::Broken);
     // No unwind table, and every instruction calls the next one: thousands of functions that all reach to the

@@ -1,6 +1,7 @@
 add_executable(basic basic.cpp)
 target_link_libraries(basic PRIVATE rsoldcpu_core)
 add_test(NAME basic COMMAND basic)
+add_test(NAME help COMMAND rsoldcpu check --help)
 add_executable(known known.cpp)
 target_link_libraries(known PRIVATE rsoldcpu_core)
 

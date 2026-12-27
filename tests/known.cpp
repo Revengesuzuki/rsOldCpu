@@ -88,6 +88,15 @@ int main(int argc, char **argv) {
             bad = 1;
         }
     }
+    // the three uses behind a check in work() have a check each, and the report has to name the right one
+    std::map<u32, u32> checks;
+    for (auto &d : r.findings)
+        for (u32 id : {2, 6, 7})
+            if (asks && d.result == Result::CheckFound && marked(d.rva, id) &&
+                !checks.emplace(d.check, id).second) {
+                printf("%u: the check of another function is named\n", id);
+                bad = 1;
+            }
     if (r.verdict != Verdict::Alarm || !(r.noCheck >> AVX & 1)) {
         printf("the file has to raise an alarm for AVX\n");
         bad = 1;
