@@ -2,9 +2,12 @@
 #include <algorithm>
 
 const Section *Image::sec(u32 r) const {
-    for (auto &x : s)
-        if (r >= x.va && r - x.va < std::max(x.vsz, x.rsz))
-            return &x;
+    auto in = [&](const Section &x) { return r >= x.va && r - x.va < std::max(x.vsz, x.rsz); };
+    if (last < s.size() && in(s[last]))
+        return &s[last];
+    for (size_t k = 0; k < s.size(); k++)
+        if (in(s[k]))
+            return &s[last = k];
     return nullptr;
 }
 
@@ -28,6 +31,34 @@ string Image::str(u32 r) const {
     for (u8 c; o.size() < 300 && rd(r, c) && c; r++)
         o += (char)c;
     return o;
+}
+
+u64 Image::contentEnd(const vector<u8> &head) {
+    auto g = [&](u64 o, auto &v) {
+        return o + sizeof v <= head.size() && (memcpy(&v, &head[o], sizeof v), true);
+    };
+    u16 mz = 0, sections = 0, optional = 0;
+    u32 pe = 0;
+    if (!g(0, mz) || mz != 0x5a4d || !g(0x3c, pe) || !g(u64(pe) + 6, sections) || !g(u64(pe) + 20, optional))
+        return 0;
+    u64 end = 0;
+    for (u64 k = 0, o = u64(pe) + 24 + optional; k < sections; k++, o += 40) {
+        u32 size = 0, at = 0;
+        if (!g(o + 16, size) || !g(o + 20, at))
+            break;
+        end = std::max(end, u64(at) + size);
+    }
+    return end;
+}
+
+bool Image::packed() const {
+    auto start = sec(ep);
+    if (!ep || !start || !start->x || !start->w)
+        return false;
+    for (auto &x : s)
+        if (x.x && !x.rsz && x.vsz >= 0x1000)
+            return true;
+    return false;
 }
 
 bool Image::load(vector<u8> bytes) {
@@ -86,6 +117,14 @@ bool Image::load(vector<u8> bytes) {
         x.x = c & 0x20000000;
         x.w = c & 0x80000000;
         s.push_back(x);
+    }
+    // ARM64EC files call themselves x64 files and hold ARM code. They carry a table that no x64 file has.
+    u32 known = 0;
+    u64 hybrid = 0;
+    if (!x86 && dir[10][0] && rd(dir[10][0], known) && known >= 208 && rd(dir[10][0] + 200, hybrid) &&
+        hybrid > base && hybrid < base + size) {
+        kind = Kind::Arm64Ec;
+        return false;
     }
     kind = x86 ? Kind::X86 : Kind::X64;
     if (dir[14][0]) {

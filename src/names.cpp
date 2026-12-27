@@ -6,7 +6,7 @@
 bool Analysis::featImport(const string &s0) {
     string s;
     for (char c : s0)
-        s += tolower(c);
+        s += (char)tolower((unsigned char)c);
     for (const char *k :
          {"cpu_flags",        "cpu_has",        "cpu_is",       "cpuid",      "cpu_feature",
           "cpu_support",      "cpu_caps",       "cpufeature",   "hassse",     "hasavx",
@@ -39,7 +39,7 @@ bool Analysis::featImport(const string &s0) {
 bool Analysis::namesCpu(const string &s0) {
     string s;
     for (char c : s0)
-        s += tolower(c);
+        s += (char)tolower((unsigned char)c);
     for (const char *k : {"avx",     "sse4",   "sse_4", "ssse3",   "popcnt",  "lzcnt",       "aesni",
                           "shani",   "sha_ni", "clmul", "bmi1",    "bmi2",    "fma3",        "x86_64_v",
                           "x86_fma", "_fma_",  "f16c",  "haswell", "skylake", "sandybridge", "icelake"})
@@ -78,9 +78,9 @@ bool Analysis::stopsPolitely() {
             for (int o = 0; !z.x && o < step; o++) {
                 const u8 *p = image.at(z.va, std::min(z.vsz, z.rsz));
                 s.clear();
-                for (u32 k = o; p && k < std::min(z.vsz, z.rsz); k += step) {
+                for (u32 k = o; p && k + step <= std::min(z.vsz, z.rsz); k += step) {
                     if (p[k] >= 32 && p[k] < 127 && (step == 1 || !p[k + 1]))
-                        s += tolower(p[k]);
+                        s += (char)tolower(p[k]);
                     else {
                         if (hit())
                             return true;

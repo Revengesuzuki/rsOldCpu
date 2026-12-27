@@ -73,6 +73,10 @@ static vector<FileReport> checkAll(const vector<Input> &in, IsaSet has, unsigned
             for (size_t i; (i = next++) < in.size();)
                 try {
                     out[i] = checkFile(in[i].path, in[i].name, has, x86);
+                } catch (const std::bad_alloc &) {
+                    out[i] = {};
+                    out[i].name = in[i].name;
+                    out[i].why = jobs > 1 ? "not enough memory, try --jobs 1" : "not enough memory";
                 } catch (const std::exception &e) {
                     out[i] = {};
                     out[i].name = in[i].name;
@@ -84,14 +88,29 @@ static vector<FileReport> checkAll(const vector<Input> &in, IsaSet has, unsigned
     return out;
 }
 
-static void print(const FileReport &r, const FileReport *old, bool all) {
-    printf("%s\n", r.name.c_str());
+// Windows does not tell App.dll from app.dll
+static string folded(string s) {
+    for (char &c : s)
+        c = (char)tolower((unsigned char)c);
+    return s;
+}
+
+static void print(FileReport &r, const FileReport *old, bool all) {
+    printf("%s\n", printable(r.name).c_str());
     if (r.verdict == Verdict::NotChecked || r.verdict == Verdict::Broken) {
         printf("  not checked: %s\n", r.why.c_str());
         return;
     }
     int hidden = 0, shown = 0;
     constexpr int limit = 20;
+    auto isNew = [&](const Finding &d) {
+        return old &&
+               (d.isas & ~(d.result == Result::NoCheck ? old->noCheck : old->noCheck | old->undecided));
+    };
+    // what the previous release did not have comes first, or the limit could hide it
+    std::stable_sort(r.findings.begin(), r.findings.end(), [&](auto &x, auto &y) {
+        return x.result != y.result ? x.result < y.result : isNew(x) > isNew(y);
+    });
     for (auto &d : r.findings) {
         bool quiet = d.result == Result::CheckFound || d.result == Result::NoCaller;
         if (!all && (quiet || shown >= limit)) {
@@ -99,11 +118,9 @@ static void print(const FileReport &r, const FileReport *old, bool all) {
             continue;
         }
         shown++;
-        IsaSet before =
-            old ? (d.result == Result::NoCheck ? old->noCheck : old->noCheck | old->undecided) : 0;
         printf("  %-15s %s  function %x%s%s%s\n", resultName(d.result), isaNames(d.isas).c_str(), d.rva,
                d.name.empty() ? "" : " ", d.name.c_str(),
-               old && !quiet ? (d.isas & ~before ? "  [new]" : "  [as before]") : "");
+               old && !quiet ? (isNew(d) ? "  [new]" : "  [as before]") : "");
         if (!d.why.empty())
             printf("      %s\n", d.why.c_str());
         if (d.at)
@@ -140,8 +157,10 @@ static void print(const FileReport &r, const FileReport *old, bool all) {
         printf("  note: the name says which processor this file is for, so its loader has to check\n");
     if (r.listed)
         printf("  decoded %.1f%% of the listed code, %zu functions", r.decoded, r.functions);
-    else
+    else if (r.x86)
         printf("  32-bit file, %zu functions, about 1 in 7 alarms in such files is wrong", r.functions);
+    else
+        printf("  no unwind table to compare with, %zu functions", r.functions);
     if (r.unresolved)
         printf(", %zu with a jump table that could not be followed", r.unresolved);
     printf("\n");
@@ -196,7 +215,8 @@ static int run(vector<string> args) {
             if (!value(a == "--cpu" ? cpu : old))
                 return fail(a + " needs a value");
         } else if (a == "--jobs") {
-            if (!value(n) || (jobs = (unsigned)strtoul(n.c_str(), nullptr, 10)) == 0 || jobs > 64)
+            if (!value(n) || n.empty() || n.size() > 2 || n.find_first_not_of("0123456789") != string::npos ||
+                (jobs = (unsigned)strtoul(n.c_str(), nullptr, 10)) == 0 || jobs > 64)
                 return fail("--jobs needs a number from 1 to 64");
         } else if (a.size() > 1 && a[0] == '-')
             return fail("unknown option '" + a + "'");
@@ -226,8 +246,13 @@ static int run(vector<string> args) {
     for (auto &r : now) {
         const FileReport *o = nullptr;
         for (auto &t : then)
-            if (pair || t.name == r.name)
+            if (pair || t.name == r.name || (!o && folded(t.name) == folded(r.name))) {
                 o = &t;
+                if (t.name == r.name)
+                    break;
+            }
+        if (!old.empty() && !o && r.noCheck)
+            r.remarks.push_back("the previous release has no file with this path");
         if (!old.empty() && o && (o->verdict == Verdict::NotChecked || o->verdict == Verdict::Broken)) {
             r.remarks.push_back("the previous file could not be checked: " + o->why);
             o = nullptr;

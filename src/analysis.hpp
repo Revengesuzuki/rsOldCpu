@@ -28,23 +28,24 @@ enum class Op : u8 {
 };
 
 // Registers are numbered as in the instruction encoding: 0 RAX, 1 RCX, 2 RDX, 3 RBX, 4 RSP ... 15 R15, 16
-// none
+// none. A large program has tens of millions of these, so the order of the fields matters.
 struct Ins {
     u32 rva, tgt = 0;
     i64 disp = 0;       // address for RIP-relative operands, else displacement; the constant of AddImm
+    i64 iv = 0;         // the constant
+    u32 cmp = 0;        // CMP or AND with a small constant: the constant plus one
+    u32 ref = 0;        // x86: address in this image that the instruction takes, as a constant or as a table
     u16 rd = 0, wr = 0; // registers read and written, one bit each
+    u16 mn = 0;         // Zydis mnemonic
     Op op = Op::Other;
     Isa isa = NONE;
-    u8 len = 0, dst = 16, src = 16, mb = 16, mi = 16; // memory base and index
-    bool mr = false, mw = false, wf = false, rf = false, glob = false,
-         imm = false;   // reads/writes memory, flags
-    u32 cmp = 0;        // CMP or AND with a small constant: the constant plus one
-    u8 w = 0;           // operand width
-    i64 iv = 0;         // the constant
-    u16 mn = 0;         // Zydis mnemonic
-    u32 ref = 0;        // x86: address in this image that the instruction takes, as a constant or as a table
-    bool table = false; // REF is a table it reads with an index
+    u8 len = 0, dst = 16, src = 16, mb = 16, mi = 16;                    // memory base and index
+    u8 w = 0;                                                            // operand width
+    bool mr : 1 = false, mw : 1 = false, wf : 1 = false, rf : 1 = false; // reads and writes memory, flags
+    bool glob : 1 = false, imm : 1 = false;
+    bool table : 1 = false; // REF is a table it reads with an index
 };
+static_assert(sizeof(Ins) <= 48);
 
 struct Blk {
     u32 a = 0;
@@ -114,7 +115,8 @@ struct Analysis {
     u64 badDecodes = 0, instructions = 0;
     bool tangled = false; // functions overlap so much that the analysis gave up
 
-    void run(); // set image and allow first
+    struct GaveUp {}; // thrown when a file needs far more work than any real one
+    void run();       // set image and allow first
     bool stopsPolitely();
     bool inPdata(u32 r);
     bool newer(const Fn &f) const { return f.isas & ~allow; }
@@ -147,6 +149,13 @@ struct Analysis {
     vector<vector<std::pair<bool, u32>>> queue = vector<vector<std::pair<bool, u32>>>(5);
     bool asksOther = false, changed = false, again = false, alias = false;
     u32 farthest = 0; // end of the code read so far
+    u64 steps = 0;    // blocks and instructions visited while following CPU information
+
+    // Of 2,033 files the slowest needed 375 million steps, and a library of 290 MB 600 million
+    void spend(u64 n) {
+        if ((steps += n) > 1000000000 + 10 * u64(image.f.size()))
+            throw GaveUp();
+    }
 
     // disasm.cpp
     bool x86() const { return image.step == 4; }

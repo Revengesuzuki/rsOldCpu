@@ -32,6 +32,32 @@ static string hex(u32 v) {
     return t;
 }
 
+// Names come from the file and are printed, so they must not break lines or control a terminal
+string printable(string s) {
+    for (char &c : s)
+        if ((unsigned char)c < 32 || c == 127)
+            c = '?';
+    return s;
+}
+
+static bool readFile(const std::filesystem::path &path, vector<u8> &out) {
+    std::ifstream in(path, std::ios::binary | std::ios::ate);
+    if (!in || in.tellg() < 0)
+        return false;
+    const u64 size = (u64)in.tellg();
+    auto grow = [&](u64 to) {
+        const u64 had = out.size();
+        to = std::min(to, size);
+        if (to <= had)
+            return true;
+        out.resize(to);
+        in.seekg((std::streamoff)had);
+        in.read((char *)&out[had], (std::streamsize)(to - had));
+        return (u64)in.gcount() == to - had;
+    };
+    return grow(1 << 20) && grow(Image::contentEnd(out));
+}
+
 static string disassemble(const Analysis &a, u32 rva) {
     ZydisDisassembledInstruction i;
     for (u32 n : {15u, 8u, 5u, 3u}) // the section may end right behind the instruction
@@ -62,7 +88,7 @@ static string label(const Analysis &a, u32 rva) {
     if (it == a.indexOf.end())
         return hex(rva);
     const string &n = a.functions[it->second].name;
-    return hex(rva) + (n.empty() || n == "ord" ? "" : " " + n) +
+    return hex(rva) + (n.empty() || n == "ord" ? "" : " " + printable(n)) +
            (a.initialisers.count(rva) ? " (initialiser)" : "");
 }
 
@@ -205,9 +231,8 @@ FileReport checkFile(const std::filesystem::path &path, const string &name, IsaS
     FileReport r;
     r.name = name;
     r.named = namedAfterCpu(name);
-    std::ifstream in(path, std::ios::binary);
-    vector<u8> bytes{std::istreambuf_iterator<char>(in), {}};
-    if (!in.good() && !in.eof()) {
+    vector<u8> bytes;
+    if (!readFile(path, bytes)) {
         r.why = "cannot be read";
         return r;
     }
@@ -216,11 +241,12 @@ FileReport checkFile(const std::filesystem::path &path, const string &name, IsaS
     if (!a.image.load(std::move(bytes)) || (a.image.kind == Image::Kind::X86 && !x86)) {
         using K = Image::Kind;
         r.verdict = a.image.kind == K::Broken ? Verdict::Broken : Verdict::NotChecked;
-        r.why = a.image.kind == K::Broken  ? "damaged PE file"
-                : a.image.kind == K::NotPe ? "not a Windows program"
-                : a.image.kind == K::X86   ? "32-bit x86"
-                : a.image.kind == K::Arm64 ? "ARM64"
-                                           : "another processor type";
+        r.why = a.image.kind == K::Broken    ? "damaged PE file"
+                : a.image.kind == K::NotPe   ? "not a Windows program"
+                : a.image.kind == K::X86     ? "32-bit x86"
+                : a.image.kind == K::Arm64   ? "ARM64"
+                : a.image.kind == K::Arm64Ec ? "ARM64EC, which runs on ARM64 processors only"
+                                             : "another processor type";
         return r;
     }
     if (a.image.managed() || a.image.readyToRun()) {
@@ -229,7 +255,18 @@ FileReport checkFile(const std::filesystem::path &path, const string &name, IsaS
                                      : ".NET code only, compiled on the user's machine";
         return r;
     }
-    a.run();
+    if (a.image.packed()) {
+        r.verdict = Verdict::NotChecked;
+        r.why = "packed, its code can only be read after it has unpacked itself";
+        return r;
+    }
+    try {
+        a.run();
+    } catch (const Analysis::GaveUp &) {
+        r.verdict = Verdict::NotChecked;
+        r.why = "following its CPU checks takes too long";
+        return r;
+    }
     if (a.tangled) {
         r.verdict = Verdict::NotChecked;
         r.why = "no unwind table, and its functions cannot be told apart";
@@ -247,7 +284,8 @@ FileReport checkFile(const std::filesystem::path &path, const string &name, IsaS
                     decoded += x.len;
     }
     r.functions = a.functions.size();
-    r.listed = a.image.kind != Image::Kind::X86;
+    r.x86 = a.image.kind == Image::Kind::X86;
+    r.listed = listed;
     r.decoded = listed ? std::min(100.0, 100.0 * decoded / listed) : 0;
 
     // level of each instruction set in each function: that of its best reached use
@@ -297,7 +335,7 @@ FileReport checkFile(const std::filesystem::path &path, const string &name, IsaS
     for (auto &[f, best] : uses) {
         Finding d;
         d.rva = f->a;
-        d.name = f->name == "ord" ? "" : f->name;
+        d.name = f->name == "ord" ? "" : printable(f->name);
         int level = -4;
         IsaSet alarm = 0, all = 0;
         for (auto &[isa, u] : best) {

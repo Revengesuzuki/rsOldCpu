@@ -923,6 +923,7 @@ State Walk::block(int block, State state, bool last) {
     s = state;
     fin = last;
     unset = false;
+    A.spend(f.blocks[k].code.size());
     for (auto &x : f.blocks[k].code)
         instruction(x);
     branch();

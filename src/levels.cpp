@@ -71,6 +71,7 @@ void Analysis::solve(Fn &f, vector<char> &tb, int en, vector<char> &out) {
         while (!st.empty() && mark[en] != B) {
             int b = st.back();
             st.pop_back();
+            spend(1);
             for (int p : pre[b]) {
                 if (mark[p] == B)
                     continue;
@@ -189,6 +190,8 @@ bool Analysis::overlapping() {
     if (functions.empty())
         return false;
     farthest = std::max(farthest, functions.back().b);
+    if (instructions <= 1000000)
+        return false;
     u64 bytes = 0;
     for (auto &z : image.s)
         if (z.x && farthest > z.va)

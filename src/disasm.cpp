@@ -6,7 +6,7 @@
 // modules of Windows and of the language runtimes; anything else is another part of the program
 bool Analysis::systemModule(string s) {
     for (char &c : s)
-        c = tolower(c);
+        c = (char)tolower((unsigned char)c);
     for (const char *k :
          {"api-ms-",       "ext-ms-",   "kernel32", "kernelbase", "ntdll",    "user32",   "gdi32",
           "advapi32",      "shell32",   "ole",      "ws2_32",     "wsock32",  "crypt32",  "bcrypt",
@@ -515,8 +515,10 @@ void Analysis::buildFunction(u32 a) {
         }
         f.blocks.back().code.push_back(p.second);
     }
+    f.blocks.shrink_to_fit();
     for (size_t k = 0; k < f.blocks.size(); k++) {
         auto &b = f.blocks[k];
+        b.code.shrink_to_fit();
         auto &l = b.code.back();
         auto add = [&](u32 t) {
             auto it = bi.find(t);

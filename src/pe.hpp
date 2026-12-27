@@ -26,11 +26,14 @@ struct Image {
     u32 ep = 0, size = 0;
     u64 base = 0;
     u32 dir[16][2]{};
-    enum class Kind { Broken, NotPe, X64, X86, Arm64, Other } kind = Kind::Broken;
+    enum class Kind { Broken, NotPe, X64, X86, Arm64, Arm64Ec, Other } kind = Kind::Broken;
     u32 step = 8; // size of a pointer
 
     // Reads the headers. False unless the file is an x64 or x86 program or library.
     bool load(vector<u8> bytes);
+    // HEAD is the beginning of a file with all its headers. How much of the file belongs to the program? What
+    // follows, such as the data of an installer, can be larger than the memory.
+    static u64 contentEnd(const vector<u8> &head);
     const Section *sec(u32 rva) const;
     bool exec(u32 rva) const;
     // N bytes of file content at RVA, or null
@@ -39,6 +42,8 @@ struct Image {
     // .NET files: only intermediate code, or also code compiled ahead that the runtime checks before use
     bool managed() const { return dir[14][0] && flags & 1; }
     bool readyToRun() const { return dir[14][0] && native; }
+    // Packed, as by UPX: the program unpacks itself into an empty section when it starts
+    bool packed() const;
     template <class T> bool rd(u32 rva, T &o) const {
         const u8 *p = at(rva, sizeof(T));
         if (!p)
@@ -57,4 +62,5 @@ struct Image {
 
   private:
     u32 flags = 0, native = 0; // from the .NET header
+    mutable size_t last = 0;   // the section found last, usually the next one too
 };
