@@ -1,6 +1,6 @@
 # rsOldCpu plan
 
-Written 25 December 2026, last updated 27 December. Status: the third rule set passed the accuracy target on the fourth set (2 of 31 packages wrong, limit 3), after two rule sets had missed it. The first version gives the same verdicts as the trial. The current release is 0.1.5, in the private repository.
+Written 25 December 2026, last updated 27 December. Status: the third rule set passed the accuracy target on the fourth set (2 of 31 packages wrong, limit 3), after two rule sets had missed it. The first version gives the same verdicts as the trial. The current release is 0.1.6, in the private repository.
 
 rsOldCpu answers one question about a Windows release: will this build still start on the oldest processor you promise? It lists newer CPU instructions per function, looks for a CPU check in front of them, and compares the result with the previous release.
 
@@ -244,6 +244,7 @@ The small test program with known answers now gives the expected result for all 
 - A loop that ends with a compare for equality looks like a possible feature test. In a file that asks about the CPU, code behind such a loop in the same function is undecided instead of an alarm. The test programs built with MSVC and Clang showed it. Changing the rule needs a new measurement, so it stays for now.
 - A check for the wrong feature, such as testing SSE4.1 and then using AVX, still counts as a check.
 - Rule 7 reads the initial value of a switch as four bytes, also when the compare takes one or two. If a one-byte switch starts as 1, nothing writes it and the byte behind it is not zero, code that always runs comes out as "check found". Found on 27 December with a test program. Reading the right size changes no line of the report on 2,117 files, but the rules are frozen, so it stays.
+- A program that looks at the processor when it starts and then refuses to run has all its code behind a check, so it counts as checked. Only the .NET message (rule 16) and the one of Go programs (a note) are recognised.
 - The compiler runtime is recognised by six fingerprints taken from these files. Other compiler versions need their own.
 
 ## Undecided files after 0.1.0
@@ -539,6 +540,28 @@ The README was followed from top to bottom with a fresh Linux build of these sou
 
 No alarm rule changed.
 
+### Fourth round: kinds of files not looked at before
+
+Seven findings. Five have a test that fails with 0.1.5. The one about junctions was found by reading the library of Visual C++ and has a test that only runs on Windows, and there it was not tried with 0.1.5. The one about Go was shown with programs built for this.
+
+| Finding in 0.1.5 | Now |
+|---|---|
+| Three working programs from public packages were "damaged, its unwind table does not fit its code". GNU ld had left 2 of 3,761, 8 of 1,803 and 7 of 125 entries for functions that it dropped. | Damaged when more than a tenth of the entries name places without code |
+| Only UPX was recognised as a packer. 27 files packed with Petite and one packed with Themida passed with "nothing newer found" and exit code 0 when `--x86` was given. A 64-bit file packed with Petite was "damaged". | "not checked, packed". The sign is a section in front of the start-up code that holds compressed data and gets larger in memory. |
+| In a folder, a Windows program with any other ending than the nine in the README was left out without a word. Ruby extensions end in `.so`, those of OCaml in `.cmxs`. | Every file that starts as a Windows program does is looked at |
+| On Windows, a junction to another folder was left out without a word, because it is no symbolic link | Listed as "not checked", as a link is |
+| A program that was copied as text (line ends changed, or every byte above 127 replaced) was "not a Windows program", and next to a healthy file the exit code was 0. One published package has such a DLL. | Damaged, exit code 2. The sign is the DOS message of Windows programs without the header that belongs to it. |
+| The split-off debug information of a program (`app.exe.debug`) was "damaged" | "not checked, debug information only" |
+| Go programs built with `GOAMD64=v2` or higher look at the processor when they start and refuse to run on an older one. All their code is behind that check, so they passed as "checks only" and nothing said that they do not start. | A note names the level. The result stays, because the rules are frozen. |
+
+The files are 17,688 Windows files from 886 Ruby gems, 570 Maven files, 641 conda, 664 NuGet, 501 npm and 67 Chocolatey packages, four versions of Lazarus, and 70 programs built here with ten versions of Go from 1.10 to 1.25. Installers were opened without running them. 12,254 of the files are x64 or 32-bit programs with code of their own. Among them are 221 with the debug runtime of Visual C++, 290 Go, 222 Free Pascal, 21 Delphi, 43 OCaml and 1,029 Rust programs, as far as strings in them tell.
+
+All 17,688 went through the reading of the headers, the search for damage and the search for packers, with 0.1.5 and with the new version. 35 results differ, all of them in the table. Seven files are damaged now, and rightly so: the DLL copied as text, and six with a debug section behind the 2 GB limit. The whole report was compared on 3,313 of them, with `--x86`. It is the same line by line, except for five files that are packed or hold debug information only, seven with the new note, and the counts of the files. Nine programs of 40 to 163 MB, which the measurements had left out, took between 4 and 75 seconds each.
+
+The damage test of the third round was repeated on three test programs with 3,901 copies. No copy that was damaged with 0.1.5 passes with "nothing newer found" now. Two with one changed pair of bytes in the headers are read as far as they go and still raise the alarm. 1,358 damaged copies of a packed file and of one with stray entries ran under the address and undefined behaviour sanitizers without a crash.
+
+GitHub was not a source this time, so programs that are only published there are missing. No alarm rule changed.
+
 ### Speed
 
 `perf` showed two causes. The search for blocks behind a check began anew for each block, and names of called functions were looked up at every call. Now a block that is settled ends the search, and the names are kept. No result changes: apart from the texts in the table above the reports on the 2,066 files and on 150 packages of the fifth measurement are the same, line by line.
@@ -598,6 +621,8 @@ Release 0.1.3 has the fixes and the speed of "Final audit". All known answers pa
 Release 0.1.4 has the fixes of the second round in "Final audit". All known answers and the tests for `--old` pass with Visual C++, as x64 and as 32-bit programs (2 minutes 20 seconds for the Windows job). The release job ran the released program through the action on the test programs (41 seconds).
 
 Release 0.1.5 has the fixes of the third round. All known answers and the tests for damaged input pass with Visual C++, as x64 and as 32-bit programs (2 minutes 27 seconds for the Windows job). The tests for links and for a full disk run on Linux only.
+
+Release 0.1.6 has the fixes of the fourth round. All known answers and the new tests pass with Visual C++, as x64 and as 32-bit programs, among them the one for a junction (2 minutes 23 seconds for the Windows job).
 
 The sources are formatted with clang-format 18 and the settings in `.clang-format`.
 

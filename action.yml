@@ -18,8 +18,8 @@ runs:
   steps:
     - shell: bash
       env:
-        VERSION: v0.1.5
-        SHA256: "3f54eb8808e10bd26ba8e4285dce3c6ef196d2ff6b1c48317fd3b2234dcdcf61"
+        VERSION: v0.1.6
+        SHA256: "fbab0db4cc83a5f40101681accd298ac8eb30d53fb4743d9f7b6c7f009f7aa7e"
         GH_TOKEN: ${{ github.token }}
         INPUT_PATH: ${{ inputs.path }}
         INPUT_CPU: ${{ inputs.cpu }}
