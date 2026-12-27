@@ -21,6 +21,7 @@ jobs:
           fetch-depth: 0
       - run: |
           grep -qx " *VERSION: $TAG" action.yml
+          grep -q "^project(rsoldcpu VERSION ${TAG#v} " CMakeLists.txt
           read -r run commit < <(gh run list --workflow windows.yml --status success --limit 1 \
             --json databaseId,headSha --jq '.[0] | "\(.databaseId) \(.headSha)"')
           # the program was built from the sources of this release
@@ -28,7 +29,7 @@ jobs:
           gh run download "$run" --name rsoldcpu --dir out
           mv out/build/Release/rsoldcpu.exe out/
           echo "$(sed -n 's/^ *SHA256: "\(.*\)"/\1/p' action.yml)  out/rsoldcpu.exe" | sha256sum --check
-          gh release upload "$TAG" out/rsoldcpu.exe out/LICENSE out/NOTICE out/THIRD-PARTY.md
+          gh release upload "$TAG" out/rsoldcpu.exe LICENSE NOTICE THIRD-PARTY.md
   action:
     needs: files
     runs-on: windows-latest
