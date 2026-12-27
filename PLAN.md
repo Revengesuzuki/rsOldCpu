@@ -245,6 +245,7 @@ The small test program with known answers now gives the expected result for all 
 - A check for the wrong feature, such as testing SSE4.1 and then using AVX, still counts as a check.
 - Rule 7 reads the initial value of a switch as four bytes, also when the compare takes one or two. If a one-byte switch starts as 1, nothing writes it and the byte behind it is not zero, code that always runs comes out as "check found". Found on 27 December with a test program. Reading the right size changes no line of the report on 2,117 files, but the rules are frozen, so it stays.
 - A program that looks at the processor when it starts and then refuses to run has all its code behind a check, so it counts as checked. Only the .NET message (rule 16) and the one of Go programs (a note) are recognised.
+- A driver can ask Windows about the processor with `ExIsProcessorFeaturePresent`. The rules only know the name that ordinary programs use, `IsProcessorFeaturePresent`, so such a driver gets a wrong alarm. Found on 27 December with a driver built for this. None of the 122 drivers in the fifth round uses the function. The rules are frozen, so it stays.
 - The compiler runtime is recognised by six fingerprints taken from these files. Other compiler versions need their own.
 
 ## Undecided files after 0.1.0
@@ -562,6 +563,31 @@ The damage test of the third round was repeated on three test programs with 3,90
 
 GitHub was not a source this time, so programs that are only published there are missing. No alarm rule changed.
 
+### Fifth round: drivers, firmware, packers and more languages
+
+Eight findings in the program and two gaps in the README. Each of the eight has a test that fails with 0.1.6.
+
+| Finding in 0.1.6 | Now |
+|---|---|
+| 17 programs of the Swift toolchain were "damaged, a part of the file is empty". LLVM keeps a table inside of a function, and 1,489 zeros in a row are in it. | A function is empty when it starts with 16 zeros or has 4,096 of them in a row. None of the x64 files starts one with as many as 8. |
+| Working EFI programs, 21 files, most of them from Ubuntu and Debian, were "damaged, its headers contradict each other". They have gaps between their sections, which Windows would not take and the firmware does. | The test for gaps is left out for EFI programs. Where the padding of a section reaches into the next one, the next one counts. |
+| Two 64-bit programs protected with VMProtect were "damaged, its unwind table does not fit its code" | "not checked, packed". The sign is a section for code that has no content and cannot be written. |
+| 32-bit code in a section that is not marked for code was not read. With `--x86` a file packed with ASPack and one more passed with "nothing newer found" and "0 functions". | The section with the start is read as code. The packed one is "not checked, packed". |
+| A working installer was "damaged, a part of the file is empty", because its relocation table points at nothing. Windows does not look at the table of such a program. | It is checked. A table that is there and starts with zeros is still damage. |
+| A signed file that breaks off in its signature passed. Of a driver cut at 45 places, 10 copies did. | Damaged. None of 3,122 signed files is called that by mistake. |
+| Programs of Delphi that were copied as text were "not a Windows program". Their DOS message is another one. | Damaged, as other programs copied as text are |
+| In a folder, a damaged driver (`.sys`) was left out without a word | `.sys` is one of the endings that are always looked at |
+
+The README did not say that the rules are untested on drivers and EFI programs, and that XOP, FMA4 and TBM count as one group.
+
+The files are 14,351 Windows files: 672 MSYS2 packages, 498 CRAN packages, 2,082 from NuGet, 1,873 from Chocolatey and 714 files out of their installers, 114 packages of Ubuntu and Debian with EFI programs, kernels, Wine and NSIS, the virtio drivers, the Sysinternals programs, the toolchains of Swift 6.0.3, D (2.079 and 2.109) and Nim (1.6 and 2.2), and the demos of VMProtect and Enigma. Nothing was run. 8,006 of them are x64 or 32-bit programs with code of their own, among them 122 x64 drivers and 86 x64 EFI programs. Programs packed with Enigma were recognised before. No program packed with MPRESS could be had, so that one is not tried.
+
+All 14,351 went through the reading of the headers and the search for damage and packers, with 0.1.6 and with the new version. 42 results differ, all of them in the table. The whole report was compared on 4,896 files, with `--x86` and `--all`. It is the same line by line, except for 20 files in the table. The slowest file, 153 MB, took 45 seconds.
+
+The damage test was repeated on six programs with 6,072 copies. No cut-off copy that was damaged with 0.1.6 is read now, and 10 more are damaged. 71 copies with one changed pair of bytes in the headers were damaged and pass now: 55 of an EFI program, where gaps are allowed, and 16 where the damaged value is one that does not keep Windows from starting the program. 13 copies of the packed file with zeros in it are "packed" and no longer "damaged". 2,171 damaged copies ran under the address and undefined behaviour sanitizers without a crash.
+
+No alarm rule changed. The round was not clean, so the count of clean rounds starts again.
+
 ### Speed
 
 `perf` showed two causes. The search for blocks behind a check began anew for each block, and names of called functions were looked up at every call. Now a block that is settled ends the search, and the names are kept. No result changes: apart from the texts in the table above the reports on the 2,066 files and on 150 packages of the fifth measurement are the same, line by line.
@@ -623,6 +649,8 @@ Release 0.1.4 has the fixes of the second round in "Final audit". All known answ
 Release 0.1.5 has the fixes of the third round. All known answers and the tests for damaged input pass with Visual C++, as x64 and as 32-bit programs (2 minutes 27 seconds for the Windows job). The tests for links and for a full disk run on Linux only.
 
 Release 0.1.6 has the fixes of the fourth round. All known answers and the new tests pass with Visual C++, as x64 and as 32-bit programs, among them the one for a junction (2 minutes 23 seconds for the Windows job).
+
+Version 0.1.7 has the fixes of the fifth round and is not released yet. All tests pass on Linux, with test programs from MinGW-w64 and Clang. The Windows job has not run, because GitHub did not take new jobs on 27 December, so nothing of this round has been tried with Visual C++. What is left: run the Windows job, put the version and the hash it prints into `action.yml`, change the version in the README and publish the release.
 
 The sources are formatted with clang-format 18 and the settings in `.clang-format`.
 
