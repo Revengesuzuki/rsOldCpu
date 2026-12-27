@@ -2,8 +2,8 @@
 #include <algorithm>
 #include <cctype>
 #include <fstream>
-#include <functional>
 #include <regex>
+#include <string_view>
 
 const char *resultName(Result r) {
     switch (r) {
@@ -262,11 +262,12 @@ static void possibleChecks(const Analysis &a, const Fn &f, Finding &d) {
 // Programs built with GOAMD64=v2 or higher look at the processor when they start and stop with this message.
 // All of their code is behind that check. The level they need, or 0
 static int goLevel(const vector<u8> &f) {
-    static const string text = "can only be run on AMD64 processors with v";
-    auto it = std::search(f.begin(), f.end(), std::boyer_moore_horspool_searcher(text.begin(), text.end()));
-    if (f.end() - it <= (ptrdiff_t)text.size())
+    static const std::string_view text = "can only be run on AMD64 processors with v";
+    const std::string_view all((const char *)f.data(), f.size());
+    const size_t at = all.find(text);
+    if (at == all.npos || at + text.size() >= all.size())
         return 0;
-    const int level = it[text.size()] - '0';
+    const int level = all[at + text.size()] - '0';
     return level >= 2 && level <= 4 ? level : 0;
 }
 
@@ -389,9 +390,9 @@ FileReport checkFile(const std::filesystem::path &path, const string &name, IsaS
     if (r.notes)
         r.remarks.push_back("also uses " + isaNames(r.notes) + ", which is not judged");
     if (int level = any ? goLevel(a.image.f) : 0) {
-        const string name = "x86-64-v" + std::to_string(level);
-        if (findCpu(name)->has & ~has)
-            r.remarks.push_back("the program says that it only runs on processors with " + name);
+        const string cpu = "x86-64-v" + std::to_string(level);
+        if (findCpu(cpu)->has & ~has)
+            r.remarks.push_back("the program says that it only runs on processors with " + cpu);
     }
     bool polite = loose && a.stopsPolitely();
     // The standard library checks before its own vector code. A few unchecked uses of the same instruction
