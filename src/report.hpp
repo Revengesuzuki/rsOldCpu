@@ -34,7 +34,7 @@ struct FileReport {
     vector<string> remarks;
     size_t functions = 0, unresolved = 0;
     bool x86 = false, listed = false; // listed: has an unwind table to compare with
-    double decoded = 0; // share of the code listed in the unwind table that was decoded, in percent
+    double decoded = -1; // share of the code in the unwind table, or in the sections, in percent; -1: unknown
 };
 
 const char *resultName(Result r);

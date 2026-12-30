@@ -183,10 +183,14 @@ static void print(FileReport &r, const FileReport *old, bool all) {
         printf("  note: the name says which processor this file is for, so its loader has to check\n");
     if (r.listed)
         printf("  decoded %.1f%% of the listed code, %zu functions", r.decoded, r.functions);
-    else if (r.x86)
-        printf("  32-bit file, %zu functions, about 1 in 7 alarms in such files is wrong", r.functions);
-    else
-        printf("  no unwind table to compare with, %zu functions", r.functions);
+    else {
+        printf("  %s", r.x86 ? "32-bit file, " : "no unwind table, ");
+        if (r.decoded >= 0)
+            printf("decoded %.1f%% of the code sections, ", r.decoded);
+        printf("%zu functions", r.functions);
+        if (r.x86)
+            printf(", about 1 in 7 alarms in such files is wrong");
+    }
     if (r.unresolved)
         printf(", %zu with a jump table that could not be followed", r.unresolved);
     printf("\n");

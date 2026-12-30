@@ -356,6 +356,18 @@ FileReport checkFile(const std::filesystem::path &path, const string &name, IsaS
         open.resize(end = to);
         std::fill(open.begin() + from, open.end(), true);
     }
+    // without a table: the code sections, except for bytes that can be padding. In a file that also has
+    // .NET code nobody can tell which part of them is meant.
+    const bool table = listed;
+    for (auto &z : a.image.s)
+        if (const u32 bytes = z.vsz ? std::min(z.vsz, z.rsz) : z.rsz;
+            !table && !a.image.dir[14][0] && z.x && bytes)
+            if (const u8 *p = a.image.at(z.va, bytes)) {
+                open.resize(end = std::max(end, z.va + bytes));
+                for (u32 k = 0; k < bytes; k++)
+                    if (p[k] && p[k] != 0x90 && p[k] != 0xcc)
+                        open[z.va + k] = true, listed++;
+            }
     for (auto &f : a.functions) {
         r.unresolved += f.unresolved;
         for (auto &b : f.blocks)
@@ -366,8 +378,8 @@ FileReport checkFile(const std::filesystem::path &path, const string &name, IsaS
     }
     r.functions = a.functions.size();
     r.x86 = a.image.kind == Image::Kind::X86;
-    r.listed = listed;
-    r.decoded = listed ? 100.0 * decoded / listed : 0;
+    r.listed = table;
+    r.decoded = listed ? 100.0 * decoded / listed : -1;
 
     // level of each instruction set in each function: that of its best reached use
     vector<std::pair<const Fn *, std::map<int, Use>>> uses;
@@ -413,7 +425,7 @@ FileReport checkFile(const std::filesystem::path &path, const string &name, IsaS
         if (findCpu(cpu)->has & ~has)
             r.remarks.push_back("the program says that it only runs on processors with " + cpu);
     }
-    if (listed && r.decoded < 70)
+    if ((table ? listed > 0 : listed >= 4096) && r.decoded < 70)
         r.remarks.push_back(
             "a large part of the code was not read, newer instructions in it are not noticed");
     // Tables read as code give a few such bytes: at most 1 in 7 in 4,393 files
@@ -511,5 +523,10 @@ FileReport checkFile(const std::filesystem::path &path, const string &name, IsaS
         r.verdict = Verdict::Undecided;
     else
         r.verdict = checked ? Verdict::Checked : Verdict::NoCaller;
+    // Older Go programs have neither an unwind table nor relocations, and nearly nothing in them is found
+    if (r.verdict == Verdict::Nothing && !table && listed >= 4096 && r.decoded < 25) {
+        r.verdict = Verdict::NotChecked;
+        r.why = "no unwind table, and most of its functions could not be found";
+    }
     return r;
 }
