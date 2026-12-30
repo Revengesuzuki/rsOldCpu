@@ -184,7 +184,7 @@ static void print(FileReport &r, const FileReport *old, bool all) {
     if (r.listed)
         printf("  decoded %.1f%% of the listed code, %zu functions", r.decoded, r.functions);
     else {
-        printf("  %s", r.x86 ? "32-bit file, " : "no unwind table, ");
+        printf("  %s", r.x86 ? "32-bit file, " : r.table ? "" : "no unwind table, ");
         if (r.decoded >= 0)
             printf("decoded %.1f%% of the code sections, ", r.decoded);
         printf("%zu functions", r.functions);

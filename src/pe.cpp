@@ -64,7 +64,8 @@ u64 Image::contentEnd(const vector<u8> &head) {
         u32 size = 0, at = 0;
         if (!g(o + 16, size) || !g(o + 20, at))
             break;
-        end = std::max(end, u64(at) + size);
+        if (at)
+            end = std::max(end, u64(at) + size);
     }
     return end;
 }
@@ -95,10 +96,11 @@ bool Image::packed() const {
 }
 
 bool Image::debugOnly() const {
-    auto start = sec(ep);
-    return ep && start && start->x && !at(dir[1][0], 1) &&
+    auto start = sec(ep); // some libraries have no start-up code
+    return (!ep || (start && start->x)) && !at(dir[1][0], 1) &&
            std::none_of(s.begin(), s.end(), [](auto &x) { return x.x && x.rsz; }) &&
-           std::any_of(s.begin(), s.end(), [](auto &x) { return x.rsz; });
+           std::any_of(s.begin(), s.end(), [](auto &x) { return x.x && x.vsz; }) &&
+           (symbols || std::any_of(s.begin(), s.end(), [](auto &x) { return x.rsz; }));
 }
 
 // Zeros or nonsense where every working program has something else, after a download that broke off in a file
@@ -198,7 +200,7 @@ bool Image::load(vector<u8> bytes) {
     }
     u16 machine = 0, sections = 0, optional = 0, magic = 0, subsystem = 0;
     if (!g(u64(pe) + 4, machine) || !g(u64(pe) + 6, sections) || !g(u64(pe) + 20, optional) ||
-        !g(u64(pe) + 24, magic))
+        !g(u64(pe) + 24, magic) || !g(u64(pe) + 12, symbolTable) || !g(u64(pe) + 16, symbols))
         return broken(missing);
     const bool x86 = machine == 0x14c && magic == 0x10b, x64 = machine == 0x8664 && magic == 0x20b;
     u64 o = u64(pe) + 24;
@@ -235,7 +237,8 @@ bool Image::load(vector<u8> bytes) {
         // the padding behind the last section may be missing, its content may not
         const u32 content = x.vsz ? std::min(x.vsz, x.rsz) : x.rsz;
         cut |= x.raw && content && u64(x.raw) + content > f.size();
-        x.rsz = x.raw < f.size() ? (u32)std::min<u64>(x.rsz, f.size() - x.raw) : 0;
+        // without a place in the file it has no content, whatever its size says
+        x.rsz = x.raw && x.raw < f.size() ? (u32)std::min<u64>(x.rsz, f.size() - x.raw) : 0;
         x.x = c & 0x20000000;
         x.w = c & 0x80000000;
         if (!s.empty()) { // Windows wants sections in order and without gaps, the firmware of a PC does not

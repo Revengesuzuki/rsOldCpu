@@ -198,6 +198,7 @@ void Analysis::readDirectories() {
     // exports
     if (u32 e = image.dir[0][0]) {
         u32 nf, nn, af, an, ao;
+        auto here = [&](u32 a) { return image.exec(a) && !image.exportTable(a); };
         if (image.rd(e + 20, nf) && image.rd(e + 24, nn) && image.rd(e + 28, af) && image.rd(e + 32, an) &&
             image.rd(e + 36, ao)) {
             for (u32 k = 0; k < nn; k++) {
@@ -205,14 +206,14 @@ void Analysis::readDirectories() {
                 u16 o;
                 if (!image.rd(an + k * 4, n) || !image.rd(ao + k * 2, o))
                     break;
-                if (image.rd(af + o * 4, a) && image.exec(a))
+                if (image.rd(af + o * 4, a) && here(a))
                     exports_[a] = image.str(n);
             }
             for (u32 k = 0; k < nf; k++) {
                 u32 a;
                 if (!image.rd(af + k * 4, a))
                     break;
-                if (image.exec(a) && !exports_.count(a))
+                if (here(a) && !exports_.count(a))
                     exports_[a] = "ord";
             }
         }

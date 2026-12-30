@@ -226,7 +226,9 @@ void Analysis::fillGaps() {
 }
 
 // Without an unwind table nobody knows where a function ends, and each one may be read into the next.
-// Of 2,197 files the densest had 0.35 instructions in a byte of code.
+// Of 2,197 files the densest had 0.35 instructions in a byte of code. With a table it happens as well: GCC
+// moves the rare parts of its functions away, and each jump into such a part reads the rest of it again.
+// Python 3.14 has 1.2 instructions in a byte that way.
 bool Analysis::overlapping() {
     if (functions.empty())
         return false;
@@ -237,7 +239,7 @@ bool Analysis::overlapping() {
     for (auto &z : image.s)
         if (z.x && farthest > z.va)
             bytes += std::min(farthest - z.va, z.rsz);
-    return instructions > 1000000 + bytes / 2;
+    return instructions > 1000000 + (pdata.empty() ? bytes / 2 : bytes);
 }
 
 // pow() of the Microsoft runtime runs one AVX move without a check, only for a signalling NaN. It is

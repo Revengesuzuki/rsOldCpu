@@ -33,8 +33,9 @@ struct FileReport {
     vector<Finding> findings;
     vector<string> remarks;
     size_t functions = 0, unresolved = 0;
-    bool x86 = false, listed = false; // listed: has an unwind table to compare with
-    double decoded = -1; // share of the code in the unwind table, or in the sections, in percent; -1: unknown
+    bool x86 = false, table = false; // table: has an unwind table
+    bool listed = false;             // DECODED is the share of the code in that table, else in the sections
+    double decoded = -1;             // in percent, -1: unknown
 };
 
 const char *resultName(Result r);

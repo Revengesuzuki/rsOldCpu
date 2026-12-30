@@ -26,6 +26,7 @@ struct Image {
     u32 ep = 0, size = 0;
     u64 base = 0;
     u32 dir[16][2]{};
+    u32 symbolTable = 0, symbols = 0; // place in the file and number of the symbols that MinGW writes
     enum class Kind { Broken, NotPe, X64, X86, Arm64, Arm64Ec, Other } kind = Kind::Broken;
     u32 step = 8;                // size of a pointer
     const char *fault = nullptr; // what is wrong with a broken file
@@ -37,6 +38,9 @@ struct Image {
     static u64 contentEnd(const vector<u8> &head);
     const Section *sec(u32 rva) const;
     bool exec(u32 rva) const;
+    // Inside of the table of exports. The address of an export there leads to a name such as "ntdll.memcpy",
+    // because the function is in that library. Some files have the table in their code section.
+    bool exportTable(u32 rva) const { return rva >= dir[0][0] && rva - dir[0][0] < dir[0][1]; }
     // N bytes of file content at RVA, or null
     const u8 *at(u32 rva, u32 n) const;
     string str(u32 rva) const;

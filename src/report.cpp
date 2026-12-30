@@ -76,6 +76,17 @@ static bool readFile(const std::filesystem::path &path, vector<u8> &out, u64 &si
     return grow(1 << 20) && grow(Image::contentEnd(out));
 }
 
+// Is the table of symbols, with the long names behind it, the last thing in a file of SIZE bytes?
+static bool endsInSymbols(const std::filesystem::path &path, const Image &image, u64 size) {
+    const u64 names = image.symbolTable + u64(image.symbols) * 18;
+    u32 bytes = 0;
+    std::ifstream in(path, std::ios::binary);
+    if (!image.symbols || !in.seekg((std::streamoff)names) || !in.read((char *)&bytes, sizeof bytes))
+        return false;
+    const u64 end = names + bytes;
+    return end == size || (end + 511) / 512 * 512 == size; // LLVM fills the last block
+}
+
 static string disassemble(const Analysis &a, u32 rva) {
     ZydisDisassembledInstruction i;
     for (u32 n : {15u, 8u, 5u, 3u}) // the section may end right behind the instruction
@@ -290,9 +301,10 @@ FileReport checkFile(const std::filesystem::path &path, const string &name, IsaS
     a.allow = has;
     const bool loaded = a.image.load(std::move(bytes));
     // The signature is the last part of a file, and its place counts from the beginning of the file. GNU
-    // strip takes it away and leaves that place in the header, and then nothing follows the program.
+    // strip takes it away and leaves that place in the header, and then nothing follows the program, or
+    // only its symbols.
     if (a.image.kind != Image::Kind::Broken && u64(a.image.dir[4][0]) + a.image.dir[4][1] > size &&
-        size != Image::contentEnd(a.image.f)) {
+        size != Image::contentEnd(a.image.f) && !endsInSymbols(path, a.image, size)) {
         r.why = "damaged, a part of the file is missing";
         return r;
     }
@@ -339,47 +351,53 @@ FileReport checkFile(const std::filesystem::path &path, const string &name, IsaS
     }
     if (a.tangled) {
         r.verdict = Verdict::NotChecked;
-        r.why = "no unwind table, and its functions cannot be told apart";
+        r.why = string(a.pdata.empty() ? "no unwind table, and " : "") +
+                "its functions overlap too much to be told apart";
         return r;
     }
 
-    // every byte once: entries of the unwind table can overlap, and functions can share code
-    u64 listed = 0, decoded = 0;
-    u32 end = 0;
-    vector<bool> open; // listed and not decoded yet
+    // Every byte counts once: entries of the unwind table can overlap, and functions can share code.
+    struct Share {
+        vector<bool> open; // counted and not decoded yet
+        u64 all = 0, read = 0;
+        double percent() const { return all ? 100.0 * read / all : -1; }
+    } listed, code;
     for (auto &p : a.pdata) {
         const Section *z = a.image.sec(p.first);
-        const u32 from = std::max(p.first, end), to = z && z->x ? std::min(p.second, z->va + z->rsz) : 0;
+        const u32 end = (u32)listed.open.size(), from = std::max(p.first, end),
+                  to = z && z->x ? std::min(p.second, z->va + z->rsz) : 0;
         if (to <= from)
             continue;
-        listed += to - from;
-        open.resize(end = to);
-        std::fill(open.begin() + from, open.end(), true);
+        listed.all += to - from;
+        listed.open.resize(to);
+        std::fill(listed.open.begin() + from, listed.open.end(), true);
     }
-    // without a table: the code sections, except for bytes that can be padding. In a file that also has
-    // .NET code nobody can tell which part of them is meant.
-    const bool table = listed;
+    // The code sections, except for bytes that can be padding and an export table that is in one of them. In
+    // a file that also has .NET code nobody can tell which part of them is meant.
     for (auto &z : a.image.s)
-        if (const u32 bytes = z.vsz ? std::min(z.vsz, z.rsz) : z.rsz;
-            !table && !a.image.dir[14][0] && z.x && bytes)
+        if (const u32 bytes = z.vsz ? std::min(z.vsz, z.rsz) : z.rsz; !a.image.dir[14][0] && z.x && bytes)
             if (const u8 *p = a.image.at(z.va, bytes)) {
-                open.resize(end = std::max(end, z.va + bytes));
+                code.open.resize(std::max<size_t>(code.open.size(), z.va + bytes));
                 for (u32 k = 0; k < bytes; k++)
-                    if (p[k] && p[k] != 0x90 && p[k] != 0xcc)
-                        open[z.va + k] = true, listed++;
+                    if (p[k] && p[k] != 0x90 && p[k] != 0xcc && !a.image.exportTable(z.va + k))
+                        code.open[z.va + k] = true, code.all++;
             }
     for (auto &f : a.functions) {
         r.unresolved += f.unresolved;
         for (auto &b : f.blocks)
             for (auto &x : b.code)
-                for (u32 k = x.rva; k < x.rva + x.len && k < end; k++)
-                    if (open[k])
-                        open[k] = false, decoded++;
+                for (Share *s : {&listed, &code})
+                    for (u32 k = x.rva; k < x.rva + x.len && k < s->open.size(); k++)
+                        if (s->open[k])
+                            s->open[k] = false, s->read++;
     }
     r.functions = a.functions.size();
     r.x86 = a.image.kind == Image::Kind::X86;
-    r.listed = table;
-    r.decoded = listed ? 100.0 * decoded / listed : -1;
+    r.table = listed.all;
+    // Hand-written assembly is often in no unwind table, and neither is data between the functions. When a
+    // large part was not read, the share of the listed code alone would hide it.
+    r.listed = r.table && !(code.all >= 4096 && code.percent() < std::min(70.0, listed.percent()));
+    r.decoded = (r.listed ? listed : code).percent();
 
     // level of each instruction set in each function: that of its best reached use
     vector<std::pair<const Fn *, std::map<int, Use>>> uses;
@@ -425,7 +443,7 @@ FileReport checkFile(const std::filesystem::path &path, const string &name, IsaS
         if (findCpu(cpu)->has & ~has)
             r.remarks.push_back("the program says that it only runs on processors with " + cpu);
     }
-    if ((table ? listed > 0 : listed >= 4096) && r.decoded < 70)
+    if ((r.listed || code.all >= 4096) && r.decoded < 70)
         r.remarks.push_back(
             "a large part of the code was not read, newer instructions in it are not noticed");
     // Tables read as code give a few such bytes: at most 1 in 7 in 4,393 files
@@ -524,9 +542,10 @@ FileReport checkFile(const std::filesystem::path &path, const string &name, IsaS
     else
         r.verdict = checked ? Verdict::Checked : Verdict::NoCaller;
     // Older Go programs have neither an unwind table nor relocations, and nearly nothing in them is found
-    if (r.verdict == Verdict::Nothing && !table && listed >= 4096 && r.decoded < 25) {
+    if (r.verdict == Verdict::Nothing && !r.listed && code.all >= 4096 && r.decoded < 25) {
         r.verdict = Verdict::NotChecked;
-        r.why = "no unwind table, and most of its functions could not be found";
+        r.why = r.table ? "most of its code is in no unwind table and could not be found"
+                        : "no unwind table, and most of its functions could not be found";
     }
     return r;
 }
