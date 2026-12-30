@@ -153,6 +153,19 @@ int main() {
     CHECK(checkFile("exports.exe", "x", 0).verdict == Verdict::Nothing);
     CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(5));
 
+    // an export that another library has: its address leads to the name of that library, and that is no code
+    exports.resize(1024 + 8192, 'a');
+    word(0x58 + 116, 8192);
+    word(0x148 + 8, 8192);
+    word(0x148 + 16, 8192);
+    for (int k : {20, 24})
+        word(1024 + k, 1);
+    word(1024 + 0x40, 0x1080);
+    memcpy(&exports[1024 + 0x80], "ucrtbase.abort", 15);
+    std::ofstream("exports.exe", std::ios::binary).write((const char *)exports.data(), exports.size());
+    r = checkFile("exports.exe", "x", 0);
+    CHECK(r.functions == 0 && r.verdict == Verdict::Nothing);
+
     // one section with the entry point in it, a second one behind it
     auto two = [&](u32 flags, u32 size2, u32 raw2, u32 flags2) {
         auto f = pe(0x8664, 0x20b);
@@ -234,6 +247,15 @@ int main() {
     auto split = two(code, 512, 512, constant);
     memset(&split[0x148 + 16], 0, 8);
     CHECK(check(split).verdict == Verdict::NotChecked && check(split).why.find("debug") == 0);
+    // a library without start-up code, and a file that has nothing but its symbols behind the headers
+    auto still = split, symbols = split;
+    memset(&still[0x58 + 16], 0, 4);
+    CHECK(check(still).why.find("debug") == 0);
+    memset(&symbols[0x170 + 16], 0, 8);
+    symbols[0x4c] = symbols[0x50] = 1; // where the symbols are, and how many
+    CHECK(check(symbols).why.find("debug") == 0);
+    symbols[0x148 + 17] = symbols[0x170 + 17] = 2; // sizes without a place in the file, from GNU strip
+    CHECK(check(symbols).why.find("debug") == 0);
     // ARM64EC says x64 in its header and has a pointer in its load configuration that x64 files leave empty
     auto hybrid = two(code, 512, 512, constant);
     auto at = [&](size_t o, u32 v) { memcpy(&hybrid[o], &v, 4); };
@@ -271,6 +293,17 @@ int main() {
     }
     signature.resize(2048 + 100); // something stands behind the program, but its end and the signature do not
     CHECK(check(signature).verdict == Verdict::Broken);
+    // the same with symbols that strip has left: two of them, 18 bytes each, and an empty table of long names
+    const u32 names = 4;
+    signature[0x4d] = 8, signature[0x50] = 2;
+    memcpy(&signature[2048 + 36], &names, 4);
+    for (auto [bytes, verdict] : {std::pair{40, Verdict::Nothing},
+                                  {512, Verdict::Nothing},
+                                  {39, Verdict::Broken},
+                                  {100, Verdict::Broken}}) {
+        signature.resize(2048 + bytes);
+        CHECK(check(signature).verdict == verdict);
+    }
     // a .NET library for every processor type has x86 in its header
     auto net = pe(0x14c, 0x10b);
     auto set = [&](size_t o, u32 v) { memcpy(&net[o], &v, 4); };
@@ -401,15 +434,27 @@ int main() {
     r = listed({{0x1000, 0x1080}}, {0xc3}); // returns at once, and nothing leads to the rest
     CHECK(r.decoded < 1 && r.remarks.size() == 1);
     // without an unwind table the code sections count, except for padding
-    auto bare = [&](u32 filled, u8 first) {
+    auto bare = [&](u32 filled, u8 first, u32 entry = 0,
+                    u32 back = 6000) { // ENTRY: end of the only one in an unwind table
         auto f = two(code, 512, 512, constant);
+        std::fill(f.begin() + 1536, f.end(), u8(0));
+        const u32 table[] = {0x3000, 12}, only[] = {0x1000, entry, 0x3100};
+        if (entry) {
+            memcpy(&f[0x58 + 112 + 24], table, sizeof table);
+            memcpy(&f[1536], only, sizeof only);
+            f[1536 + 0x100] = 1;
+        }
         for (auto [o, v] : {std::pair{0x148 + 8, 0x1000u}, {0x148 + 16, 0x2000u}, {0x148 + 20, 2048u}})
             memcpy(&f[o], &v, 4);
         f[0x149 + 8] = 0x20; // 0x2000 bytes, and the next section behind them
         f[0x171 + 12] = 0x30;
         f.resize(2048 + 0x2000, 0xcc);
         std::fill_n(f.begin() + 2048, filled, u8(0x50)); // PUSH RAX
-        f[2048] = first, f[2048 + filled - 1] = 0xc3;
+        if (f[2048] = first; first == 0xe8) {            // CALL behind the RET that follows
+            const u8 rest[] = {1, 0, 0, 0, 0xc3};
+            std::copy(std::begin(rest), std::end(rest), f.begin() + 2049);
+        }
+        f[2048 + std::min(filled, back) - 1] = 0xc3;
         return check(f);
     };
     r = bare(6000, 0x50);
@@ -417,6 +462,44 @@ int main() {
     r = bare(6000, 0xc3); // returns at once, as older Go programs jump to a place that is hard to find
     CHECK(r.verdict == Verdict::NotChecked && r.why.find("no unwind table") == 0);
     CHECK(bare(200, 0xc3).verdict == Verdict::Nothing);
+    // a table that leaves out most of the code, as for hand-written assembly, must not look like all of it
+    r = bare(6000, 0xc3, 0x1001);
+    CHECK(r.verdict == Verdict::NotChecked && r.why.find("unwind table") != string::npos);
+    CHECK(bare(6000, 0xe8, 0x1006).decoded > 99.9); // calls the rest
+    r = bare(6000, 0xe8, 0x1006, 3000);
+    CHECK(r.verdict == Verdict::Nothing && r.decoded > 49 && r.decoded < 51);
+    CHECK(r.remarks.size() == 1 && r.table && !r.listed);
+    // GCC moves the rare parts of its functions to another place, and each jump into such a part reads the
+    // rest of it again. In a file with an unwind table that is no reason to give up early.
+    auto parts = [&](u32 bulk) {
+        const u32 jumps = 1000, rare = 2000, bytes = bulk + 6 * jumps + 1 + rare, second = 0x1000 + bytes;
+        const u32 raw = (bytes + 0xfff) / 0x1000 * 0x1000, table = 0x1000 + raw, at = 1024 + raw;
+        auto f = two(code, 512, 512, constant);
+        f.resize(at + 512);
+        auto w = [&](size_t o, u32 v) { memcpy(&f[o], &v, 4); };
+        w(0x148 + 8, raw), w(0x148 + 16, raw), w(0x170 + 12, table), w(0x170 + 20, at);
+        w(0x58 + 56, table + 0x1000);
+        for (u32 k = 0; k < bulk; k++) // MOV EAX, 0 again and again, RET
+            f[1024 + k] = k % 5 ? 0 : 0xb8;
+        f[1024 + bulk - 1] = 0xc3;
+        for (u32 k = 0; k < jumps; k++) { // JZ into the rare part
+            const u32 o = 1024 + bulk + 6 * k;
+            f[o] = 0x0f, f[o + 1] = 0x84;
+            w(o + 2, 6 * (jumps - k - 1) + 1 + k);
+        }
+        f[1024 + bulk + 6 * jumps] = 0xc3;
+        std::fill_n(f.begin() + 1024 + bulk + 6 * jumps + 1, rare, u8(0x50));
+        f[1024 + bytes - 1] = 0xc3;
+        w(0x58 + 112 + 24, table), w(0x58 + 112 + 28, 36);
+        std::fill(f.begin() + at, f.end(), u8(0));
+        const u32 ends[] = {0x1000, 0x1000 + bulk, second - rare, second};
+        for (u32 k = 0; k < 3; k++)
+            w(at + 12 * k, ends[k]), w(at + 12 * k + 4, ends[k + 1]), w(at + 12 * k + 8, table + 0x100);
+        f[at + 0x100] = 1;
+        return check(f);
+    };
+    CHECK(parts(1000001).verdict == Verdict::Nothing);
+    CHECK(parts(1).why.find("told apart") != string::npos && parts(1).why.find("no unwind") == string::npos);
     // instructions of APX, which the decoder does not know: ADD R16, RCX and a PUSH2
     for (auto &apx :
          {std::initializer_list<u8>{0xd5, 0x18, 0x01, 0xc8}, {0x62, 0xf4, 0x7c, 0x18, 0xff, 0xf0}}) {
