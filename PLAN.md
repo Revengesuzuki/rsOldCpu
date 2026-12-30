@@ -1,6 +1,6 @@
 # rsOldCpu plan
 
-Written 25 December 2026, last updated 27 December. Status: the third rule set passed the accuracy target on the fourth set (2 of 31 packages wrong, limit 3), after two rule sets had missed it. The first version gives the same verdicts as the trial. The current release is 0.1.6, in the private repository.
+Written 25 December 2026, last updated 31 December. Status: the third rule set passed the accuracy target on the fourth set (2 of 31 packages wrong, limit 3), after two rule sets had missed it. The first version gives the same verdicts as the trial. The current release is 0.1.6. The repository is public since 31 December.
 
 rsOldCpu answers one question about a Windows release: will this build still start on the oldest processor you promise? It lists newer CPU instructions per function, looks for a CPU check in front of them, and compares the result with the previous release.
 
@@ -584,7 +584,7 @@ Eight findings in the program and two gaps in the README. Each of the eight has 
 
 The README did not say that the rules are untested on drivers and EFI programs, and that XOP, FMA4 and TBM count as one group.
 
-The files are 14,351 Windows files: 672 MSYS2 packages, 498 CRAN packages, 2,082 from NuGet, 1,873 from Chocolatey and 714 files out of their installers, 114 packages of Ubuntu and Debian with EFI programs, kernels, Wine and NSIS, the virtio drivers, the Sysinternals programs, the toolchains of Swift 6.0.3, D (2.079 and 2.109) and Nim (1.6 and 2.2), and the demos of VMProtect and Enigma. Nothing was run. 8,006 of them are x64 or 32-bit programs with code of their own, among them 122 x64 drivers and 86 x64 EFI programs. Programs packed with Enigma were recognised before. No program packed with MPRESS could be had, so that one is not tried.
+The files are 14,351 Windows files: 672 MSYS2 packages, 498 CRAN packages, 2,082 from NuGet, 1,873 from Chocolatey and 714 files out of their installers, 114 packages of Ubuntu and Debian with EFI programs, kernels, Wine and NSIS, the virtio drivers, the Sysinternals programs, the toolchains of Swift 6.0.3, D (2.079 and 2.109) and Nim (1.6 and 2.2), and the demos of VMProtect and Enigma. Nothing was run. 8,006 of them are x64 or 32-bit programs with code of their own, among them 122 x64 drivers and 86 x64 EFI programs. Programs packed with Enigma were recognised before. No program packed with MPRESS could be had in this round.
 
 All 14,351 went through the reading of the headers and the search for damage and packers, with 0.1.6 and with the new version. 42 results differ, all of them in the table. The whole report was compared on 4,896 files, with `--x86` and `--all`. It is the same line by line, except for 20 files in the table. The slowest file, 153 MB, took 45 seconds.
 
@@ -623,7 +623,29 @@ The files are 1,641 x64 and three 32-bit programs out of 293 Conda packages. x64
 
 The 900 damaged copies and the 480 cut ones of the sixth round ran under the sanitizers again, with and without `--x86`, without a crash.
 
-No alarm rule changed. The round was not clean. The seven rounds found 7, 9, 8, 7, 8, 4 and 1 faults in the program.
+No alarm rule changed. The round was not clean.
+
+### Eighth round: code outside of the unwind table, stripped debug files and large GCC programs
+
+Five findings in the program and two gaps in the README. Each of the five has a test that fails with the code of the seventh round.
+
+| Finding after the seventh round | Now |
+|---|---|
+| The share in the last line only counted code in the unwind table. A library with 8 MB outside of it passed with "decoded 99.6% of the listed code", and so did a video decoder and a Python module whose assembly or GCC code, three quarters of the file, is in no table. | When less than 70% of the code sections was read, the line gives that share, with the same note as before. Below 25% the file is "not checked" if nothing newer was found. |
+| Large programs built by GCC, `libpython3.14.dll` of MSYS2 among them, were "not checked: no unwind table, and its functions cannot be told apart", although they have a table. GCC moves the rare parts of a function away, and each jump into such a part reads the rest of it again. | Twice as many instructions are allowed for each byte when there is a table, so three of five such files are read now. For the other two, `lto1.exe` of GCC 16 and the compiler of Haxe, the message no longer says that there is no table. |
+| The split-off debug information of a program was "packed" or "damaged" when it holds only symbols or when the library has no start-up code | "debug information only" |
+| A signed program was "damaged, a part of the file is missing" after `strip -g`, which takes the signature away and leaves the symbols | It is checked when the symbols are the last thing in the file |
+| An export that is in another library was taken for code when the export table is in the code section. A 32-bit library of the Microsoft runtime that only has such exports was "not checked" with `--x86`, and others had the note about code that was not read. | Such an export is no function, and the table does not count as code |
+
+The README did not name LAHF, RDTSCP, MOVDIRI and the XSAVE family among the instructions that are not noticed, and did not say that many EFI programs are not checked.
+
+The files are 6,288 different Windows files: Firefox 3.6, 52 and 162, VLC 2 and 3, Blender 2.79 and 5.3, LibreOffice, GIMP 2.8, Wireshark, Nmap, VirtualBox, MariaDB, PHP 5.6 to 8.6, Racket, Julia, KDiff3, Java 8 and 25, Visual Studio Code, GTK 2 for 64-bit Windows, six versions of Go from 1.3 to 1.24, 48 packages of Ubuntu with EFI programs, kernels and Wine, 86 packages from Chocolatey, and 450 files out of 111 MSYS2 packages. Nothing was run. MPRESS, which the fifth round could not get, packs itself with its own method and is recognised.
+
+All of them went through the whole report with `--x86` and `--all`, before and after the changes. The findings are the same in every file. 21 files have the new share and the note, five are debug information now, one is "not checked" and three Python libraries are read. The change for exports was compared on the 99 files that have their export table in the code section. The slowest file took 52 seconds.
+
+1,080 damaged copies of six files ran under the address and undefined behaviour sanitizers without a crash, once as they are and once with `--x86`. Four programs were cut at 120 places each, and all 480 results are the same as before.
+
+No alarm rule changed. The round was not clean. The eight rounds found 7, 9, 8, 7, 8, 4, 1 and 5 faults in the program.
 
 ### Speed
 
@@ -673,7 +695,7 @@ Small decisions:
 
 Known answers pass with MinGW-w64. With Clang at -O3 one of the thirteen answers is weaker, "undecided" for a switch that is only set behind a check. With MSVC all of them pass too, in the Windows job that is started by hand (about 2 minutes). There the program also checks itself and raises no alarm. Damaged input: 1,500 changed copies of one program under the address and undefined behaviour sanitizers, no crash and no hang. That run found an endless loop on damaged section sizes, now fixed. After the fix the comparison with the trial was repeated on the extension batch only (1,925 files), again without a difference.
 
-The action was run on GitHub by the job of release 0.1.0 (36 seconds). It passed a clean program, failed on the test program with unchecked AVX2 code, and passed the same program again with `old` set. Not tried: use from another repository, which is only possible once this one is public or shares its actions, and Windows runners outside GitHub.
+The action was run on GitHub by the job of release 0.1.0 (36 seconds). It passed a clean program, failed on the test program with unchecked AVX2 code, and passed the same program again with `old` set. Not tried: use from another repository, which is possible since this one is public, and Windows runners outside GitHub.
 
 Release 0.1.1 has the fix for tangled files, the branches named for undecided results and the fix for damaged export tables. Its Windows build took 1 minute 39 seconds and all known answers pass with MSVC. `upload-artifact` v7 works there, and the release job downloaded its file and ran the action on it.
 
@@ -687,7 +709,7 @@ Release 0.1.5 has the fixes of the third round. All known answers and the tests 
 
 Release 0.1.6 has the fixes of the fourth round. All known answers and the new tests pass with Visual C++, as x64 and as 32-bit programs, among them the one for a junction (2 minutes 23 seconds for the Windows job).
 
-Version 0.1.7 has the fixes of the fifth, sixth and seventh round and is not released yet. All tests pass on Linux, with test programs from MinGW-w64 and Clang. The Windows job has not run, because GitHub did not take new jobs on 27 and 31 December, so nothing of these rounds has been tried with Visual C++. What is left: run the Windows job, put the version and the hash it prints into `action.yml`, change the version in the README and publish the release.
+Version 0.1.7 has the fixes of the fifth to the eighth round and is not released yet. All tests pass on Linux, with test programs from MinGW-w64 and Clang. The Windows job has not run: GitHub did not take new jobs on 27 and 31 December, and Actions is switched off in the settings of the repository. So nothing of these rounds has been tried with Visual C++. What is left: run the Windows job, put the version and the hash it prints into `action.yml`, change the version in the README and publish the release.
 
 The sources are formatted with clang-format 18 and the settings in `.clang-format`.
 

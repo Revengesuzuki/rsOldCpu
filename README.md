@@ -86,19 +86,19 @@ The rules were frozen and then measured on 1,459 packages that nobody had looked
 - A quarter to a third of the files with newer instructions stay undecided.
 - The branches named for an undecided result are a place to start reading. In 25 results that were read, 8 named the real check.
 - It misses problems. "check found" was read for 30 files of an early sample, 28 were right and 2 could not be settled.
-- It reads the code it can follow from the start, the exports and the unwind table. The line with "decoded" says how much that was. In most files it is more than 85%, and below 70% a note says so. Newer instructions in the rest are not noticed.
+- It reads the code it can follow from the start, the exports and the unwind table. The line with "decoded" says how much of the code in the unwind table that was, or of the code sections when there is no table or a large part of them was not read. In most files it is more than 85%, and below 70% a note says so. Newer instructions in the rest are not noticed. Hand-written assembly is often in no table.
 - In programs from GCC, Clang and Rust, code that only runs after an exception, such as a `catch` block, belongs to that rest.
 - APX instructions cannot be read. A program built with them is "undecided", and a note names APX. A single function with APX in a large program can be missed.
 - A check for the wrong feature, such as testing SSE4.1 and then using AVX, counts as a check.
 - AVX-512 is one group. Code for a later AVX-512 extension is not noticed when the oldest processor has any AVX-512. XOP, FMA4 and TBM are one group as well.
-- RDRAND, RDSEED, VAES, VPCLMULQDQ, GFNI and AVX-VNNI are only mentioned. AMX, TSX, SHA-512, SM3, SM4, the other AVX extensions after AVX-VNNI, 3DNow!, cache instructions such as CLWB and system instructions such as RDPID are not noticed at all.
+- RDRAND, RDSEED, VAES, VPCLMULQDQ, GFNI and AVX-VNNI are only mentioned. AMX, TSX, SHA-512, SM3, SM4, the other AVX extensions after AVX-VNNI, 3DNow!, LAHF and SAHF, RDTSCP, MOVDIRI, the XSAVE family, cache instructions such as CLWB and system instructions such as RDPID are not noticed at all.
 - TZCNT is not reported. Older processors run it as BSF, which gives another result when the input is zero.
 - A file that was cut off, has empty parts or was copied as text is reported as damaged. Single changed bytes in the code are not noticed.
 - A program that looks at the processor when it starts and then refuses to run counts as checked, although it does not start. For Go programs built with `GOAMD64=v2` or higher a note says so.
 - Drivers and EFI programs are read like other files. None of the 208 that were tried raised an alarm, so how often one would be wrong is not known. A driver that asks with `ExIsProcessorFeaturePresent` gets a wrong one.
 - An installer is checked as the program it is. What it unpacks is not looked at.
 - Pentium and Celeron models often lack AVX although their family has it. Choose `nehalem` or `westmere` for those.
-- 32-bit, ARM64, ARM64EC, .NET and packed files (UPX, Petite, VMProtect and others of their kind) are reported as not checked. So are some files without an unwind table, because their functions cannot be told apart or most of them cannot be found. Programs built with Go 1.6 and 1.9 were like that, one with Go 1.16 was not.
+- 32-bit, ARM64, ARM64EC, .NET and packed files (UPX, Petite, VMProtect and others of their kind) are reported as not checked. So are files where most of the code cannot be found, which happens without a complete unwind table. Programs built with Go 1.3, 1.6, 1.8 and 1.9 and many EFI programs were like that. A few large files are not checked because their functions overlap too much, such as the compilers of GCC 16.
 
 The rules are described in [docs/rules.md](docs/rules.md).
 
