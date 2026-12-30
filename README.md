@@ -86,7 +86,7 @@ The rules were frozen and then measured on 1,459 packages that nobody had looked
 - A quarter to a third of the files with newer instructions stay undecided.
 - The branches named for an undecided result are a place to start reading. In 25 results that were read, 8 named the real check.
 - It misses problems. "check found" was read for 30 files of an early sample, 28 were right and 2 could not be settled.
-- It reads the code it can follow from the start, the exports and the unwind table. The line with "decoded" says how much that was: at least 85% in 97 of 100 files, and below 70% a note says so. Newer instructions in the rest are not noticed.
+- It reads the code it can follow from the start, the exports and the unwind table. The line with "decoded" says how much that was. In most files it is more than 85%, and below 70% a note says so. Newer instructions in the rest are not noticed.
 - In programs from GCC, Clang and Rust, code that only runs after an exception, such as a `catch` block, belongs to that rest.
 - APX instructions cannot be read. A program built with them is "undecided", and a note names APX. A single function with APX in a large program can be missed.
 - A check for the wrong feature, such as testing SSE4.1 and then using AVX, counts as a check.
@@ -98,7 +98,7 @@ The rules were frozen and then measured on 1,459 packages that nobody had looked
 - Drivers and EFI programs are read like other files. None of the 208 that were tried raised an alarm, so how often one would be wrong is not known. A driver that asks with `ExIsProcessorFeaturePresent` gets a wrong one.
 - An installer is checked as the program it is. What it unpacks is not looked at.
 - Pentium and Celeron models often lack AVX although their family has it. Choose `nehalem` or `westmere` for those.
-- 32-bit, ARM64, ARM64EC, .NET and packed files (UPX, Petite, VMProtect and others of their kind) are reported as not checked. So are a few large files without an unwind table, whose functions cannot be told apart.
+- 32-bit, ARM64, ARM64EC, .NET and packed files (UPX, Petite, VMProtect and others of their kind) are reported as not checked. So are some files without an unwind table, because their functions cannot be told apart or most of them cannot be found. Programs built with Go 1.6 and 1.9 were like that, one with Go 1.16 was not.
 
 The rules are described in [docs/rules.md](docs/rules.md).
 

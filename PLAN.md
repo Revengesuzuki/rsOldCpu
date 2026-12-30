@@ -248,6 +248,7 @@ The small test program with known answers now gives the expected result for all 
 - A driver can ask Windows about the processor with `ExIsProcessorFeaturePresent`. The rules only know the name that ordinary programs use, `IsProcessorFeaturePresent`, so such a driver gets a wrong alarm. Found on 27 December with a driver built for this. None of the 122 drivers in the fifth round uses the function. The rules are frozen, so it stays.
 - Code that only runs after an exception, such as a `catch` block, is not read in programs from GCC, Clang and Rust. The way there is in the exception tables, which the program does not follow. A test program with AVX2 in a `catch` block passes with "nothing newer found". Found on 31 December. Reading that code would change the rules, so it stays and the README says it.
 - Entries of the unwind table can lie inside of each other. Two of 4,393 files have such a table, and there a part of the code is not read. The function limits belong to rule 1, so only the share in the report was corrected.
+- The older compilers of Intel put the cases of a `switch` into a table of one or two bytes for each. The program does not follow such tables. In one package built that way 336 libraries have between 37% and 84% of their code read. Found on 31 December. Following them would change the rules, so it stays.
 - A file name with "avx" inside of a word, such as `NavXml.dll`, counts as named after a processor, so an alarm in it is only mentioned without `--strict`. Found on 31 December by reading the code, no such file was seen. Rule 14 is frozen, so it stays.
 - The compiler runtime is recognised by six fingerprints taken from these files. Other compiler versions need their own.
 
@@ -608,7 +609,21 @@ The files are 5,570 different Windows files, most of them from places that no ro
 
 900 damaged copies of five programs ran under the address and undefined behaviour sanitizers without a crash, once as they are and once with `--x86`. Four programs were cut at 120 places each, and all 480 results are the same as before. The program was read file by file again. Three things that belong to frozen rules came up and stay, see "Other known gaps".
 
-No alarm rule changed. The round was not clean, so the count of clean rounds starts again. The six rounds found 7, 9, 8, 7, 8 and 4 faults in the program.
+No alarm rule changed. The round was not clean, so the count of clean rounds starts again.
+
+### Seventh round: packages of Conda, and files without an unwind table
+
+One finding, with a test that fails with the code of the sixth round.
+
+| Finding after the sixth round | Now |
+|---|---|
+| A program of 7 MB built with Go 1.9 passed with "nothing newer found". One of its functions had been found, and less than 0.1% of its code read. It has neither an unwind table nor relocations, and it starts with a jump to an address in a register. With `--x86`, 3 of 406 32-bit files passed in the same way. | "not checked", when there is no unwind table, nothing newer was found and less than a quarter of the code sections was read. The last line names the share for these files too, and below 70% there is the same note. Bytes that can be padding do not count, and files that also have .NET code are left out. |
+
+The files are 1,641 x64 and three 32-bit programs out of 293 Conda packages. x64 files without an unwind table are far apart: 0.0% and 2.2% of the code was read in two Go programs, 96.9% and more in the other four. The one with 2.2%, built with Go 1.6, keeps its result, because newer instructions were found in it, and has the note. The reports on these files and on the 406 32-bit files of the sixth round are the same as before, apart from the texts in the table.
+
+The 900 damaged copies and the 480 cut ones of the sixth round ran under the sanitizers again, with and without `--x86`, without a crash.
+
+No alarm rule changed. The round was not clean. The seven rounds found 7, 9, 8, 7, 8, 4 and 1 faults in the program.
 
 ### Speed
 
@@ -672,7 +687,7 @@ Release 0.1.5 has the fixes of the third round. All known answers and the tests 
 
 Release 0.1.6 has the fixes of the fourth round. All known answers and the new tests pass with Visual C++, as x64 and as 32-bit programs, among them the one for a junction (2 minutes 23 seconds for the Windows job).
 
-Version 0.1.7 has the fixes of the fifth and sixth round and is not released yet. All tests pass on Linux, with test programs from MinGW-w64 and Clang. The Windows job has not run, because GitHub did not take new jobs on 27 and 31 December, so nothing of these rounds has been tried with Visual C++. What is left: run the Windows job, put the version and the hash it prints into `action.yml`, change the version in the README and publish the release.
+Version 0.1.7 has the fixes of the fifth, sixth and seventh round and is not released yet. All tests pass on Linux, with test programs from MinGW-w64 and Clang. The Windows job has not run, because GitHub did not take new jobs on 27 and 31 December, so nothing of these rounds has been tried with Visual C++. What is left: run the Windows job, put the version and the hash it prints into `action.yml`, change the version in the README and publish the release.
 
 The sources are formatted with clang-format 18 and the settings in `.clang-format`.
 
