@@ -73,6 +73,14 @@ bool Image::packed() const {
     auto start = sec(ep);
     if (!ep || !start || !start->x)
         return false;
+    auto squeezed = [&](const Section &x) {
+        const u8 *p = x.va < start->va && x.rsz >= 512 ? at(x.va, x.rsz) : nullptr;
+        return p && bitsPerByte(p, x.rsz) > 7.2;
+    };
+    // Drivers start in a section behind their data. When there is code in front that can be read, data that
+    // looks compressed is a table.
+    const bool readable = std::any_of(
+        s.begin(), s.end(), [&](auto &x) { return x.x && x.rsz >= 512 && x.va < start->va && !squeezed(x); });
     for (auto &x : s) {
         // an empty section for code that arrives later, as the start-up code can write to it or nothing else
         // can. Debug builds of Visual C++ have a writable one in front of code that cannot be written.
@@ -80,9 +88,8 @@ bool Image::packed() const {
             return true;
         // the other packers keep the compressed program in front of their own code, in a section that has
         // room for the unpacked one
-        if (x.va < start->va && x.va != dir[2][0] && x.vsz > x.rsz && x.rsz >= 512)
-            if (const u8 *p = at(x.va, x.rsz); p && bitsPerByte(p, x.rsz) > 7.2)
-                return true;
+        if (x.va != dir[2][0] && x.vsz > x.rsz && (x.x || !readable) && squeezed(x))
+            return true;
     }
     return false;
 }

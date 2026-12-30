@@ -289,8 +289,10 @@ FileReport checkFile(const std::filesystem::path &path, const string &name, IsaS
     Analysis a;
     a.allow = has;
     const bool loaded = a.image.load(std::move(bytes));
-    // the signature is the last part of a file, and its place counts from the beginning of the file
-    if (a.image.kind != Image::Kind::Broken && u64(a.image.dir[4][0]) + a.image.dir[4][1] > size) {
+    // The signature is the last part of a file, and its place counts from the beginning of the file. GNU
+    // strip takes it away and leaves that place in the header, and then nothing follows the program.
+    if (a.image.kind != Image::Kind::Broken && u64(a.image.dir[4][0]) + a.image.dir[4][1] > size &&
+        size != Image::contentEnd(a.image.f)) {
         r.why = "damaged, a part of the file is missing";
         return r;
     }
@@ -341,20 +343,31 @@ FileReport checkFile(const std::filesystem::path &path, const string &name, IsaS
         return r;
     }
 
+    // every byte once: entries of the unwind table can overlap, and functions can share code
     u64 listed = 0, decoded = 0;
-    for (auto &p : a.pdata)
-        listed += p.second - p.first;
+    u32 end = 0;
+    vector<bool> open; // listed and not decoded yet
+    for (auto &p : a.pdata) {
+        const Section *z = a.image.sec(p.first);
+        const u32 from = std::max(p.first, end), to = z && z->x ? std::min(p.second, z->va + z->rsz) : 0;
+        if (to <= from)
+            continue;
+        listed += to - from;
+        open.resize(end = to);
+        std::fill(open.begin() + from, open.end(), true);
+    }
     for (auto &f : a.functions) {
         r.unresolved += f.unresolved;
         for (auto &b : f.blocks)
             for (auto &x : b.code)
-                if (a.inPdata(x.rva))
-                    decoded += x.len;
+                for (u32 k = x.rva; k < x.rva + x.len && k < end; k++)
+                    if (open[k])
+                        open[k] = false, decoded++;
     }
     r.functions = a.functions.size();
     r.x86 = a.image.kind == Image::Kind::X86;
     r.listed = listed;
-    r.decoded = listed ? std::min(100.0, 100.0 * decoded / listed) : 0;
+    r.decoded = listed ? 100.0 * decoded / listed : 0;
 
     // level of each instruction set in each function: that of its best reached use
     vector<std::pair<const Fn *, std::map<int, Use>>> uses;
@@ -400,6 +413,14 @@ FileReport checkFile(const std::filesystem::path &path, const string &name, IsaS
         if (findCpu(cpu)->has & ~has)
             r.remarks.push_back("the program says that it only runs on processors with " + cpu);
     }
+    if (listed && r.decoded < 70)
+        r.remarks.push_back(
+            "a large part of the code was not read, newer instructions in it are not noticed");
+    // Tables read as code give a few such bytes: at most 1 in 7 in 4,393 files
+    const bool apx = a.apx * 4 >= std::max<u64>(a.badDecodes, 1);
+    if (apx)
+        r.remarks.push_back(
+            "has code for APX, which only the newest processors run, and that code cannot be read");
     bool polite = loose && a.stopsPolitely();
     // The standard library checks before its own vector code. A few unchecked uses of the same instruction
     // set are then more likely checks that the analysis lost.
@@ -483,10 +504,10 @@ FileReport checkFile(const std::filesystem::path &path, const string &name, IsaS
                      [](auto &x, auto &y) { return x.result < y.result; });
 
     if (!any)
-        r.verdict = Verdict::Nothing;
+        r.verdict = apx ? Verdict::Undecided : Verdict::Nothing;
     else if (r.noCheck)
         r.verdict = Verdict::Alarm;
-    else if (loose || exported)
+    else if (loose || exported || apx)
         r.verdict = Verdict::Undecided;
     else
         r.verdict = checked ? Verdict::Checked : Verdict::NoCaller;

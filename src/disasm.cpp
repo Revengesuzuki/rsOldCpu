@@ -351,6 +351,14 @@ u32 Analysis::owner(u32 r) {
     return it == chunk.end() ? a : it->second;
 }
 
+// APX has a prefix of its own, D5, and a fifth map of instructions behind the prefix of AVX-512
+bool Analysis::apxAt(u32 r) {
+    u8 c = 0, map = 0;
+    for (int k = 0; k < 2 && image.rd(r, c) && (c == 0x66 || c == 0xf2 || c == 0xf3); k++)
+        r++;
+    return !x86() && image.rd(r, c) && (c == 0xd5 || (c == 0x62 && image.rd(r + 1, map) && (map & 7) == 4));
+}
+
 void Analysis::buildFunction(u32 a) {
     if (indexOf.count(a) || !image.exec(a))
         return;
@@ -383,6 +391,7 @@ void Analysis::buildFunction(u32 a) {
                 break;
             if (!decode(r, x)) {
                 badDecodes++;
+                apx += apxAt(r);
                 break;
             }
             I[r] = x;

@@ -174,7 +174,7 @@ static void print(FileReport &r, const FileReport *old, bool all) {
         unused += d.result == Result::NoCaller;
     }
     if (r.findings.empty())
-        printf("  nothing newer found\n");
+        puts(r.verdict == Verdict::Nothing ? "  nothing newer found" : "  undecided");
     else if (!all && (behind || unused))
         printf("  %zu functions behind a check, %zu without a caller\n", behind, unused);
     for (auto &m : r.remarks)

@@ -113,6 +113,7 @@ struct Analysis {
     bool asksCpu = false;        // the program itself asks about the CPU
     bool runtimePow = false;     // has pow() of the Microsoft runtime
     u64 badDecodes = 0, instructions = 0;
+    u64 apx = 0; // places among badDecodes that start like the instructions of APX, which Zydis does not know
     bool tangled = false; // functions overlap so much that the analysis gave up
 
     struct GaveUp {}; // thrown when a file needs far more work than any real one
@@ -173,6 +174,7 @@ struct Analysis {
     void findLabels();
     int pdataIndex(u32 r);
     bool isStart(u32 r);
+    bool apxAt(u32 r);
     u32 owner(u32 r);
     void buildFunction(u32 a);
     string importThunk(u32 t);
