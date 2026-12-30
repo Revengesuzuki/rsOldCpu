@@ -400,6 +400,23 @@ int main() {
     CHECK(r.decoded == 100 && r.remarks.empty());
     r = listed({{0x1000, 0x1080}}, {0xc3}); // returns at once, and nothing leads to the rest
     CHECK(r.decoded < 1 && r.remarks.size() == 1);
+    // without an unwind table the code sections count, except for padding
+    auto bare = [&](u32 filled, u8 first) {
+        auto f = two(code, 512, 512, constant);
+        for (auto [o, v] : {std::pair{0x148 + 8, 0x1000u}, {0x148 + 16, 0x2000u}, {0x148 + 20, 2048u}})
+            memcpy(&f[o], &v, 4);
+        f[0x149 + 8] = 0x20; // 0x2000 bytes, and the next section behind them
+        f[0x171 + 12] = 0x30;
+        f.resize(2048 + 0x2000, 0xcc);
+        std::fill_n(f.begin() + 2048, filled, u8(0x50)); // PUSH RAX
+        f[2048] = first, f[2048 + filled - 1] = 0xc3;
+        return check(f);
+    };
+    r = bare(6000, 0x50);
+    CHECK(r.verdict == Verdict::Nothing && r.decoded == 100 && r.remarks.empty() && !r.listed);
+    r = bare(6000, 0xc3); // returns at once, as older Go programs jump to a place that is hard to find
+    CHECK(r.verdict == Verdict::NotChecked && r.why.find("no unwind table") == 0);
+    CHECK(bare(200, 0xc3).verdict == Verdict::Nothing);
     // instructions of APX, which the decoder does not know: ADD R16, RCX and a PUSH2
     for (auto &apx :
          {std::initializer_list<u8>{0xd5, 0x18, 0x01, 0xc8}, {0x62, 0xf4, 0x7c, 0x18, 0xff, 0xf0}}) {
