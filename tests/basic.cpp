@@ -210,6 +210,26 @@ int main() {
     CHECK(check(squeezed).verdict == Verdict::Nothing);
     memcpy(&squeezed[0x148 + 8], &room, 4);
     CHECK(check(squeezed).why.find("packed") == 0);
+    // A driver starts in a section behind its data, and the data can be a table for AES with room for
+    // variables after it. Its code lies in front of both and is not compressed.
+    auto driver = [&](u8 step) {
+        auto f = two(code, 512, 512, code);
+        auto w = [&](size_t o, u32 v) { memcpy(&f[o], &v, 4); };
+        f[0x46] = 3;
+        f.resize(2560, 0xc3);
+        for (u32 k = 0; k < 512; k++)
+            f[1536 + k] = u8(k * 167), f[1024 + k] = u8(k * step + 0xc3);
+        w(0x58 + 16, 0x3000);
+        w(0x170 + 8, 0x1000);
+        w(0x170 + 36, 0xc0000040);
+        w(0x198 + 8, 512);
+        w(0x198 + 12, 0x3000);
+        w(0x198 + 16, 512);
+        w(0x198 + 20, 2048);
+        w(0x198 + 36, code);
+        return check(f);
+    };
+    CHECK(driver(0).verdict == Verdict::Nothing && driver(167).why.find("packed") == 0);
     // the debug information of a program, split off into a file of its own: the code section has no content
     auto split = two(code, 512, 512, constant);
     memset(&split[0x148 + 16], 0, 8);
@@ -238,9 +258,19 @@ int main() {
     // cut off in its signature, which stands behind everything else
     auto signature = two(code, 512, 512, constant);
     memcpy(&signature[0x58 + 112 + 32], "\x00\x08\0\0\x64\0\0\0", 8);
+    signature.resize(2048 + 50);
     CHECK(check(signature).verdict == Verdict::Broken);
     signature.resize(2048 + 100);
     CHECK(check(signature).verdict == Verdict::Nothing);
+    // strip takes the signature away and leaves its address in the header, right behind the program or
+    // farther away when the program got shorter
+    for (u8 page : {8, 10}) {
+        signature[0x58 + 112 + 33] = page;
+        signature.resize(2048);
+        CHECK(check(signature).verdict == Verdict::Nothing);
+    }
+    signature.resize(2048 + 100); // something stands behind the program, but its end and the signature do not
+    CHECK(check(signature).verdict == Verdict::Broken);
     // a .NET library for every processor type has x86 in its header
     auto net = pe(0x14c, 0x10b);
     auto set = [&](size_t o, u32 v) { memcpy(&net[o], &v, 4); };
@@ -348,6 +378,35 @@ int main() {
         return check(f).verdict;
     };
     CHECK(stray(20, 2) == Verdict::Nothing && stray(2, 20) == Verdict::Broken);
+    // the share of the code that was read counts every byte once, although entries overlap
+    auto listed = [&](std::initializer_list<std::pair<u32, u32>> entries, std::initializer_list<u8> bytes) {
+        auto f = two(code, 512, 512, constant);
+        auto w = [&](size_t o, u32 v) { memcpy(&f[o], &v, 4); };
+        w(0x58 + 112 + 24, 0x2000);
+        w(0x58 + 112 + 28, u32(12 * entries.size()));
+        std::fill(f.begin() + 1024, f.begin() + 1536, u8(0x90));
+        std::copy(bytes.begin(), bytes.end(), f.begin() + 1024);
+        f[1024 + 0x7f] = 0xc3;
+        std::fill(f.begin() + 1536, f.end(), u8(0));
+        size_t o = 1536;
+        for (auto [from, to] : entries)
+            w(o, from), w(o + 4, to), w(o + 8, 0x2180), o += 12;
+        f[1536 + 0x180] = 1;
+        return check(f);
+    };
+    r = listed({{0x1000, 0x1080}}, {});
+    CHECK(r.decoded == 100 && r.remarks.empty());
+    r = listed({{0x1000, 0x1040}, {0x1000, 0x1080}, {0x1010, 0x1080}}, {});
+    CHECK(r.decoded == 100 && r.remarks.empty());
+    r = listed({{0x1000, 0x1080}}, {0xc3}); // returns at once, and nothing leads to the rest
+    CHECK(r.decoded < 1 && r.remarks.size() == 1);
+    // instructions of APX, which the decoder does not know: ADD R16, RCX and a PUSH2
+    for (auto &apx :
+         {std::initializer_list<u8>{0xd5, 0x18, 0x01, 0xc8}, {0x62, 0xf4, 0x7c, 0x18, 0xff, 0xf0}}) {
+        r = listed({{0x1000, 0x1080}}, apx);
+        CHECK(r.verdict == Verdict::Undecided && r.findings.empty());
+    }
+    CHECK(listed({{0x1000, 0x1080}}, {0x06}).verdict == Verdict::Nothing); // some other nonsense
 
     // 64 functions in a table call the same one. The report has to show the way through the last of them, and
     // not through whichever one the compiler's hash table has at the end.
