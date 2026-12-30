@@ -86,6 +86,9 @@ The rules were frozen and then measured on 1,459 packages that nobody had looked
 - A quarter to a third of the files with newer instructions stay undecided.
 - The branches named for an undecided result are a place to start reading. In 25 results that were read, 8 named the real check.
 - It misses problems. "check found" was read for 30 files of an early sample, 28 were right and 2 could not be settled.
+- It reads the code it can follow from the start, the exports and the unwind table. The line with "decoded" says how much that was: at least 85% in 97 of 100 files, and below 70% a note says so. Newer instructions in the rest are not noticed.
+- In programs from GCC, Clang and Rust, code that only runs after an exception, such as a `catch` block, belongs to that rest.
+- APX instructions cannot be read. A program built with them is "undecided", and a note names APX. A single function with APX in a large program can be missed.
 - A check for the wrong feature, such as testing SSE4.1 and then using AVX, counts as a check.
 - AVX-512 is one group. Code for a later AVX-512 extension is not noticed when the oldest processor has any AVX-512. XOP, FMA4 and TBM are one group as well.
 - RDRAND, RDSEED, VAES, VPCLMULQDQ, GFNI and AVX-VNNI are only mentioned. AMX, TSX, SHA-512, SM3, SM4, the other AVX extensions after AVX-VNNI, 3DNow!, cache instructions such as CLWB and system instructions such as RDPID are not noticed at all.

@@ -246,6 +246,9 @@ The small test program with known answers now gives the expected result for all 
 - Rule 7 reads the initial value of a switch as four bytes, also when the compare takes one or two. If a one-byte switch starts as 1, nothing writes it and the byte behind it is not zero, code that always runs comes out as "check found". Found on 27 December with a test program. Reading the right size changes no line of the report on 2,117 files, but the rules are frozen, so it stays.
 - A program that looks at the processor when it starts and then refuses to run has all its code behind a check, so it counts as checked. Only the .NET message (rule 16) and the one of Go programs (a note) are recognised.
 - A driver can ask Windows about the processor with `ExIsProcessorFeaturePresent`. The rules only know the name that ordinary programs use, `IsProcessorFeaturePresent`, so such a driver gets a wrong alarm. Found on 27 December with a driver built for this. None of the 122 drivers in the fifth round uses the function. The rules are frozen, so it stays.
+- Code that only runs after an exception, such as a `catch` block, is not read in programs from GCC, Clang and Rust. The way there is in the exception tables, which the program does not follow. A test program with AVX2 in a `catch` block passes with "nothing newer found". Found on 31 December. Reading that code would change the rules, so it stays and the README says it.
+- Entries of the unwind table can lie inside of each other. Two of 4,393 files have such a table, and there a part of the code is not read. The function limits belong to rule 1, so only the share in the report was corrected.
+- A file name with "avx" inside of a word, such as `NavXml.dll`, counts as named after a processor, so an alarm in it is only mentioned without `--strict`. Found on 31 December by reading the code, no such file was seen. Rule 14 is frozen, so it stays.
 - The compiler runtime is recognised by six fingerprints taken from these files. Other compiler versions need their own.
 
 ## Undecided files after 0.1.0
@@ -588,6 +591,25 @@ The damage test was repeated on six programs with 6,072 copies. No cut-off copy 
 
 No alarm rule changed. The round was not clean, so the count of clean rounds starts again.
 
+### Sixth round: stripped files, driver tables, APX and the share that was read
+
+Four findings in the program and three gaps in the README. Each of the four has a test that fails with the code of the fifth round.
+
+| Finding after the fifth round | Now |
+|---|---|
+| A signed library that GNU strip had worked on was "damaged, a part of the file is missing". Strip takes the signature away and leaves its address in the header. | It is checked. When nothing follows the program, the signature was removed. When something follows and breaks off, the file is still damaged. |
+| A driver with a table for AES among its variables was "not checked, packed". Drivers start in a section behind their data, and such a table looks like compressed data. 22 of the 5,570 files have that order of sections, none of them such a table, so this was shown with a file made for it. | Data counts as a compressed program only when no code in front of the start-up code can be read |
+| A program built by Clang with `-mapxf` passed with "nothing newer found". Zydis does not know APX, so its functions ended where they began. | "undecided" with a note, when at least a quarter of the places that cannot be decoded start like APX instructions. In 4,393 x64 files it is at most 1 in 7, where tables are read as code. |
+| "decoded 20.9% of the listed code" for a program of which 66.8% were read. Overlapping entries of its unwind table counted more than once. And a program of which less than half was read passed without a word about it. | Every byte counts once. Below 70% a note says that newer instructions in the rest are not noticed. |
+
+The README did not say that code behind an exception is not read, that APX cannot be read, and what the share in the last line means.
+
+The files are 5,570 different Windows files, most of them from places that no round had used: 633 packages of Cygwin, 606 of MSYS2 with programs in SBCL, Crystal, Ada, COBOL, Chicken, OCaml, Prolog and others, the toolchain of GHC 9.8.4, programs built here with Zig 0.17.1, the driver kit and the SDK of Windows, and 24 packages from Chocolatey with drivers. Nothing downloaded was run except the Zig compiler. All of them went through the whole report with `--x86` and `--all`, before and after the changes. No verdict and no finding differs. 15 files have the new note about the share, and the share itself changed in 271 files, in 100 of them by more than one point. The slowest file took 38 seconds. 16 are x64 drivers. None raised an alarm.
+
+900 damaged copies of five programs ran under the address and undefined behaviour sanitizers without a crash, once as they are and once with `--x86`. Four programs were cut at 120 places each, and all 480 results are the same as before. The program was read file by file again. Three things that belong to frozen rules came up and stay, see "Other known gaps".
+
+No alarm rule changed. The round was not clean, so the count of clean rounds starts again. The six rounds found 7, 9, 8, 7, 8 and 4 faults in the program.
+
 ### Speed
 
 `perf` showed two causes. The search for blocks behind a check began anew for each block, and names of called functions were looked up at every call. Now a block that is settled ends the search, and the names are kept. No result changes: apart from the texts in the table above the reports on the 2,066 files and on 150 packages of the fifth measurement are the same, line by line.
@@ -650,7 +672,7 @@ Release 0.1.5 has the fixes of the third round. All known answers and the tests 
 
 Release 0.1.6 has the fixes of the fourth round. All known answers and the new tests pass with Visual C++, as x64 and as 32-bit programs, among them the one for a junction (2 minutes 23 seconds for the Windows job).
 
-Version 0.1.7 has the fixes of the fifth round and is not released yet. All tests pass on Linux, with test programs from MinGW-w64 and Clang. The Windows job has not run, because GitHub did not take new jobs on 27 December, so nothing of this round has been tried with Visual C++. What is left: run the Windows job, put the version and the hash it prints into `action.yml`, change the version in the README and publish the release.
+Version 0.1.7 has the fixes of the fifth and sixth round and is not released yet. All tests pass on Linux, with test programs from MinGW-w64 and Clang. The Windows job has not run, because GitHub did not take new jobs on 27 and 31 December, so nothing of these rounds has been tried with Visual C++. What is left: run the Windows job, put the version and the hash it prints into `action.yml`, change the version in the README and publish the release.
 
 The sources are formatted with clang-format 18 and the settings in `.clang-format`.
 
