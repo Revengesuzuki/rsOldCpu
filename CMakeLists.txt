@@ -38,6 +38,8 @@ target_link_libraries(rsoldcpu_core PUBLIC Zydis)
 add_executable(rsoldcpu src/main.cpp)
 if(MSVC)
   target_sources(rsoldcpu PRIVATE src/rsoldcpu.manifest) # paths of more than 260 characters
+elseif(WIN32)
+  target_link_options(rsoldcpu PRIVATE -municode -static)
 endif()
 target_compile_definitions(rsoldcpu PRIVATE RSOLDCPU_VERSION="${PROJECT_VERSION}")
 target_link_libraries(rsoldcpu PRIVATE rsoldcpu_core Threads::Threads)
