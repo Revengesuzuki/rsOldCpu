@@ -516,6 +516,34 @@ int main(int argc, char **argv) {
         check(program(parts, {{5, data + 0x1000, (u32)r.size()}}, true), true);
         CHECK(seconds < 3);
     }
+    { // x86: 30,000 jumps that name the same table with 30,000 places
+        const u32 count = 30000, table = first + page(7 * count + 1), relocations = table + page(4 * count);
+        Bytes c{0xc3}, t, r;
+        vector<u32> places;
+        for (u32 k = 0; k < count; k++) {
+            put(c, {0xff, 0x24, 0x85}); // jmp [table + eax * 4]
+            places.push_back(first + (u32)c.size());
+            put(c, 0x400000 + table);
+        }
+        for (u32 k = 0; k < count; k++) {
+            put(t, 0x400000 + first + 1 + 7 * k);
+            places.push_back(table + 4 * k);
+        }
+        for (size_t k = 0; k < places.size();) {
+            const u32 from = places[k] & ~0xfffu;
+            Bytes entries;
+            for (; k < places.size() && (places[k] & ~0xfffu) == from; k++)
+                put(entries, {int(places[k] & 255), int(0x30 | (places[k] >> 8 & 15))});
+            if (entries.size() & 2)
+                put(entries, {0, 0});
+            put(r, from);
+            put(r, 8 + (u32)entries.size());
+            r.insert(r.end(), entries.begin(), entries.end());
+        }
+        const vector<Part> parts{{first, code, &c}, {table, constant, &t}, {relocations, constant, &r}};
+        check(program(parts, {{5, relocations, (u32)r.size()}}, true), true);
+        CHECK(seconds < 3);
+    }
 
     if (!bad)
         puts("ok");
