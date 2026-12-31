@@ -31,7 +31,7 @@ FetchContent_MakeAvailable(zydis)
 find_package(Threads REQUIRED)
 
 add_library(rsoldcpu_core STATIC src/pe.cpp src/isa.cpp src/names.cpp src/disasm.cpp src/tracking.cpp
-  src/levels.cpp src/symbols.cpp src/report.cpp)
+  src/levels.cpp src/symbols.cpp src/package.cpp src/inflate.cpp src/report.cpp)
 target_include_directories(rsoldcpu_core PUBLIC src)
 target_link_libraries(rsoldcpu_core PUBLIC Zydis)
 add_executable(rsoldcpu src/main.cpp)
