@@ -4,7 +4,7 @@ Does your Windows release still start on the oldest processor you promise?
 
 A build can pick up newer CPU instructions without anyone deciding it: a compiler flag, a library update, a build machine that tunes for itself. The program then dies with "illegal instruction" on older machines and works on yours. rsOldCpu reads the finished `.exe` and `.dll` files, lists functions that need a newer processor, and says whether a CPU check stands in front of them. It never runs the files.
 
-Status: version 0.1.6 is the current release. This page describes the sources, which have the fixes for 0.1.7 and are not released yet. What comes next is in [PLAN.md](PLAN.md).
+Status: version 0.1.7 is the current release. What comes next is in [PLAN.md](PLAN.md).
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/how-light.webp"><img width="100%" src="docs/images/art/how-dark.webp" alt="Three steps. Name the oldest processor you promise. The finished files are read, never run. Functions that need a newer one are listed."></picture>
 
@@ -59,7 +59,7 @@ Addresses are relative to the start of the image, in hexadecimal. In a folder th
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/action-light.webp"><img align="right" width="110" src="docs/images/art/action-dark.webp" alt=""></picture>
 
-    - uses: Revengesuzuki/rsOldCpu@v0.1.6
+    - uses: Revengesuzuki/rsOldCpu@v0.1.7
       with:
         path: |
           build/Release
