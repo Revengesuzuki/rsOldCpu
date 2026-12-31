@@ -1,14 +1,18 @@
 // rsOldCpu: does a Windows release still start on the oldest processor you promise?
 #include "report.hpp"
 #include <algorithm>
-#include <atomic>
+#include <condition_variable>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
+#include <mutex>
 #include <thread>
+#include <tuple>
+#include <utility>
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -24,10 +28,12 @@ static const char usage[] =
     "rsoldcpu cpus\n"
     "\n"
     "Lists code that needs a newer processor than the oldest one you support, and says whether a CPU check\n"
-    "stands in front of it. Reads the files and never runs them.\n"
+    "stands in front of it. Reads the files and never runs them. Looks into packages: .zip, .nupkg, .whl,\n"
+    ".vsix, .jar, .msix, .tar.gz and more, and unpacks them in memory only.\n"
     "\n"
     "  --cpu NAME     oldest processor, see 'rsoldcpu cpus' (default: windows10)\n"
-    "  --old PATH     previous release; only what it did not have counts as a problem\n"
+    "  --old PATH     previous release, a file, folder or package; only what it did not have counts as a "
+    "problem\n"
     "  --all          also list functions behind a check and functions without a caller\n"
     "  --strict       files named after a processor or instruction set count as problems too\n"
     "  --symbols PATH folder with the .pdb files, when they are not next to the programs\n"
@@ -75,20 +81,31 @@ static void out(const char *format, ...) {
     show(stdout, text);
 }
 
-struct Input {
-    fs::path path;
-    string name;
-};
-
 static string utf8(const fs::path &p) {
     auto s = p.generic_u8string();
     return string(s.begin(), s.end());
 }
 
-static bool program(const fs::path &p) {
-    string e = utf8(p.extension());
-    for (char &c : e)
+struct Input {
+    Place place;
+    string name;
+    string fault; // of a package that cannot be opened
+    string where() const { return utf8(place.path) + (place.package ? "/" + name : ""); }
+};
+
+// Windows does not tell App.dll from app.dll
+static string folded(string s) {
+    for (char &c : s)
         c = (char)tolower((unsigned char)c);
+    return s;
+}
+
+// By the ending of its name, which may be in a package and in no known set of letters
+static bool program(const string &name) {
+    const size_t dot = name.rfind('.');
+    if (dot == string::npos || dot == 0 || name[dot - 1] == '/')
+        return false;
+    const string e = folded(name.substr(dot));
     for (const char *k : {".exe", ".dll", ".pyd", ".node", ".ocx", ".cpl", ".scr", ".ax", ".drv", ".sys"})
         if (e == k)
             return true;
@@ -97,14 +114,16 @@ static bool program(const fs::path &p) {
 
 // Extensions of Ruby are Windows programs that end in .so, those of OCaml end in .cmxs, and there are more.
 // Such a file counts when it has the two signatures of a program.
-static bool startsAsProgram(const fs::path &p) {
-    std::ifstream in(p, std::ios::binary);
+static bool startsAsProgram(const Place &p) {
+    const auto in = p.open();
     char dos[64]{}, sign[4]{};
-    if (!in.read(dos, sizeof dos) || dos[0] != 'M' || dos[1] != 'Z')
+    if (!in || !in->read(dos, sizeof dos) || dos[0] != 'M' || dos[1] != 'Z')
         return false;
     uint32_t at = 0;
     memcpy(&at, dos + 0x3c, 4);
-    return in.seekg(at) && in.read(sign, sizeof sign) && !memcmp(sign, "PE\0\0", 4);
+    // in a package everything up to that place has to be unpacked
+    return (!p.package || at < 1 << 20) && in->seekg(at) && in->read(sign, sizeof sign) &&
+           !memcmp(sign, "PE\0\0", 4);
 }
 
 // Files in a folder. A link that leads nowhere counts, because that file cannot be read, and so does a link
@@ -113,60 +132,191 @@ static bool wanted(const fs::directory_entry &d) {
     std::error_code e;
     if (d.symlink_status(e).type() != fs::file_type::directory && fs::is_directory(d.path(), e))
         return true; // on Windows a junction is one as well, and it is no symlink there
-    if (program(d.path()))
+    if (program(utf8(d.path())))
         return d.is_regular_file(e) || (d.is_symlink(e) && !d.exists(e));
     return d.is_regular_file(e) && startsAsProgram(d.path());
 }
 
-static bool collect(const string &arg, vector<Input> &out) {
-    std::error_code e;
-    fs::path p(std::u8string(arg.begin(), arg.end()));
-    if (fs::is_regular_file(p, e)) {
-        out.push_back({p, utf8(p.filename())});
-        return true;
+static const char *const notRead = "a kind of package that is not read, unpack it first";
+
+// The programs in a package, with NAME in front of theirs, and those in packages in it. FROM is where the
+// package is.
+static void unpack(Bytes bytes, const string &name, const Place &from, int depth, vector<Input> &out) {
+    const auto package =
+        std::make_shared<const Package>(std::move(bytes), from.package ? from.package->left : nullptr);
+    if (!package->fault.empty()) {
+        out.push_back({from, name, package->fault});
+        return;
     }
-    if (!fs::is_directory(p, e))
-        return false;
-    vector<Input> found;
-    fs::recursive_directory_iterator it(p, e), end;
-    for (; !e && it != end; it.increment(e))
-        if (wanted(*it))
-            found.push_back({it->path(), utf8(it->path().lexically_relative(p))});
-    std::sort(found.begin(), found.end(), [](auto &x, auto &y) { return x.name < y.name; });
-    out.insert(out.end(), found.begin(), found.end());
-    return !e;
+    const string front = name.empty() ? "" : name + "/";
+    for (size_t k = 0; k < package->files.size(); k++) {
+        const Packed &f = package->files[k];
+        Place p = from;
+        p.package = package;
+        p.file = k;
+        const bool inner = Package::named(f.name);
+        if (inner && !f.size) // it holds nothing, SciPy has one like that
+            continue;
+        if (inner && depth < 3) {
+            Bytes all{string()};
+            p.around += f.name + "/";
+            if (string why; package->unpack(f, all, why))
+                unpack(std::move(all), front + f.name, p, depth + 1, out);
+            else
+                out.push_back({std::move(p), front + f.name, why});
+        } else if (inner || Package::closed(f.name))
+            out.push_back({std::move(p), front + f.name, inner ? "too deep in other packages" : notRead});
+        else if (program(f.name) || startsAsProgram(p))
+            out.push_back({std::move(p), front + f.name, ""});
+    }
 }
 
-static vector<FileReport> checkAll(const vector<Input> &in, IsaSet has, unsigned jobs, bool x86,
-                                   const fs::path &symbols) {
-    vector<FileReport> out(in.size());
-    std::atomic<size_t> next = 0;
+// The folder that all of them are in, such as "app-1.2/", or nothing. The previous release has another one.
+static string commonFolder(const vector<Input> &all) {
+    string front = all.empty() ? "" : all[0].name.substr(0, all[0].name.find('/') + 1);
+    for (auto &x : all)
+        if (x.name.compare(0, front.size(), front))
+            return "";
+    return front;
+}
+
+static FileReport reportOf(const Input &in, IsaSet has, bool x86, const fs::path &symbols) {
+    FileReport r;
+    try {
+        if (in.fault.empty())
+            return checkFile(in.place, in.name, has, x86, symbols);
+        r.why = in.fault;
+        if (in.fault.rfind("damaged", 0))
+            r.verdict = Verdict::NotChecked;
+    } catch (const std::bad_alloc &) {
+        r.why = "not enough memory, try --jobs 1";
+    } catch (const std::exception &e) {
+        r.why = string("failed: ") + e.what();
+    }
+    r.name = in.name;
+    return r;
+}
+
+// The reports on one side of the comparison
+struct Side {
+    IsaSet has;
+    unsigned jobs;
+    bool x86;
+    fs::path symbols;
+    struct Checked {
+        FileReport report;
+        string where; // with all folders, for two files with the same name
+        size_t file;  // a package can have two with the same name as well
+    };
+    vector<Checked> all;
+
+    bool add(const string &arg);
+
+  private:
+    struct Wrapped {
+        fs::path path;
+        string name;     // goes in front of the names in it. When it is empty, what they share is left out.
+        fs::path folder; // where NAME begins
+    };
+    static vector<Input> open(const Wrapped &w);
+    void check(vector<Input> files, const vector<Wrapped> &packages);
+};
+
+vector<Input> Side::open(const Wrapped &w) {
+    const string own = utf8(w.path.filename());
+    Place place = w.name.empty() ? w.path : w.folder;
+    place.around = w.name.empty() ? own : w.name;
+    vector<Input> in;
+    try {
+        unpack(Bytes(w.path), w.name, place, 0, in);
+    } catch (const std::bad_alloc &) {
+        in = {{{}, w.name, "not enough memory to unpack it, try --jobs 1"}};
+    }
+    const string front = w.name.empty() ? commonFolder(in) : "";
+    for (auto &x : in) {
+        if (!x.place.package) // the package itself has a fault
+            x.place = w.path;
+        x.name = x.name.empty() ? own : x.name.substr(front.size());
+    }
+    return in;
+}
+
+// Each thread takes the next file, and opens the next package when there is none. So only a few packages are
+// in memory, and each one goes with the last of its programs.
+void Side::check(vector<Input> files, const vector<Wrapped> &packages) {
+    std::mutex lock;
+    std::condition_variable change;
+    size_t next = 0;
+    unsigned opening = 0;
+    std::reverse(files.begin(), files.end()); // taken from the end
+    auto work = [&] {
+        for (std::unique_lock own(lock);;) {
+            if (!files.empty()) {
+                Input in = std::move(files.back());
+                files.pop_back();
+                own.unlock();
+                Checked done{reportOf(in, has, x86, symbols), in.where(), in.place.file};
+                in = {};
+                own.lock();
+                all.push_back(std::move(done));
+            } else if (next < packages.size()) {
+                const Wrapped &w = packages[next++];
+                opening++;
+                own.unlock();
+                vector<Input> in = open(w);
+                own.lock();
+                files.insert(files.end(), std::make_move_iterator(in.rbegin()),
+                             std::make_move_iterator(in.rend()));
+                opening--;
+                change.notify_all();
+            } else if (opening)
+                change.wait(own);
+            else
+                return;
+        }
+    };
     vector<std::thread> pool;
-    for (unsigned k = 0; k < std::min<size_t>(jobs, in.size()); k++)
-        pool.emplace_back([&] {
-            for (size_t i; (i = next++) < in.size();)
-                try {
-                    out[i] = checkFile(in[i].path, in[i].name, has, x86, symbols);
-                } catch (const std::bad_alloc &) {
-                    out[i] = {};
-                    out[i].name = in[i].name;
-                    out[i].why = jobs > 1 ? "not enough memory, try --jobs 1" : "not enough memory";
-                } catch (const std::exception &e) {
-                    out[i] = {};
-                    out[i].name = in[i].name;
-                    out[i].why = string("failed: ") + e.what();
-                }
-        });
+    for (unsigned k = 0; k < jobs; k++)
+        pool.emplace_back(work);
     for (auto &t : pool)
         t.join();
-    return out;
 }
 
-// Windows does not tell App.dll from app.dll
-static string folded(string s) {
-    for (char &c : s)
-        c = (char)tolower((unsigned char)c);
-    return s;
+// False when it cannot be read
+bool Side::add(const string &arg) {
+    std::error_code e;
+    const fs::path p(std::u8string(arg.begin(), arg.end()));
+    const size_t had = all.size();
+    vector<Input> files;
+    vector<Wrapped> packages;
+    if (fs::is_regular_file(p, e)) {
+        const string own = utf8(p.filename());
+        if (Package::named(own))
+            packages.push_back({p, "", {}});
+        else
+            files.push_back({p, own, Package::closed(own) ? notRead : ""});
+    } else {
+        if (!fs::is_directory(p, e))
+            return false;
+        fs::recursive_directory_iterator it(p, e), end;
+        for (; !e && it != end; it.increment(e)) {
+            const string name = utf8(it->path().lexically_relative(p));
+            std::error_code no;
+            if (Package::named(name) && it->is_regular_file(no))
+                packages.push_back({it->path(), name, p});
+            else if (Package::closed(name) && it->is_regular_file(no))
+                files.push_back({it->path(), name, notRead});
+            else if (wanted(*it))
+                files.push_back({it->path(), name, ""});
+        }
+        if (e)
+            return false;
+    }
+    check(std::move(files), packages);
+    std::sort(all.begin() + (std::ptrdiff_t)had, all.end(), [](auto &x, auto &y) {
+        return std::tie(x.report.name, x.where, x.file) < std::tie(y.report.name, y.where, y.file);
+    });
+    return true;
 }
 
 static void print(FileReport &r, const FileReport *old, bool all) {
@@ -334,35 +484,40 @@ static int run(vector<string> args) {
         return fail("unknown processor '" + cpu + "', see rsoldcpu cpus");
     if (paths.empty())
         return fail("no file or folder given");
-    vector<Input> files, before;
-    for (auto &p : paths)
-        if (!collect(p, files))
-            return fail("cannot read '" + p + "'");
-    if (!old.empty() && !collect(old, before))
-        return fail("cannot read '" + old + "'");
     const fs::path folder(std::u8string(symbols.begin(), symbols.end()));
     if (std::error_code e; !symbols.empty() && !fs::is_directory(folder, e))
         return fail("no folder '" + symbols + "'");
-    if (files.empty())
+    vector<string> given = paths;
+    if (!old.empty())
+        given.push_back(old);
+    for (auto &p : given) // before the work begins
+        if (std::error_code e; !fs::exists(fs::path(std::u8string(p.begin(), p.end())), e))
+            return fail("cannot read '" + p + "'");
+    Side now{c->has, jobs, x86, folder, {}}, then{c->has, jobs, x86, {}, {}};
+    for (auto &p : paths)
+        if (!now.add(p))
+            return fail("cannot read '" + p + "'");
+    if (now.all.empty())
         return fail("no Windows programs in there");
+    if (!old.empty() && !then.add(old))
+        return fail("cannot read '" + old + "'");
 
-    auto now = checkAll(files, c->has, jobs, x86, folder), then = checkAll(before, c->has, jobs, x86, {});
     // one file against one file may have been renamed
-    bool pair = files.size() == 1 && before.size() == 1;
+    const bool pair = now.all.size() == 1 && then.all.size() == 1;
     std::map<Verdict, int> count;
     int problems = 0, named = 0, same = 0, unread = 0;
     bool lost = false;
     std::map<string, int> times; // files from different folders can have the same name
-    for (auto &r : now)
-        times[r.name]++;
+    for (auto &x : now.all)
+        times[x.report.name]++;
     std::map<string, const FileReport *> exact, similar; // the first file with that name
-    for (auto &t : then) {
-        exact.emplace(t.name, &t);
-        similar.emplace(folded(t.name), &t);
+    for (auto &x : then.all) {
+        exact.emplace(x.report.name, &x.report);
+        similar.emplace(folded(x.report.name), &x.report);
     }
-    for (size_t k = 0; k < now.size(); k++) {
-        FileReport &r = now[k];
-        const FileReport *o = pair ? &then[0] : nullptr;
+    for (auto &x : now.all) {
+        FileReport &r = x.report;
+        const FileReport *o = pair ? &then.all[0].report : nullptr;
         if (auto t = exact.find(r.name); !o && t != exact.end())
             o = t->second;
         if (auto t = similar.find(folded(r.name)); !o && t != similar.end())
@@ -380,7 +535,7 @@ static int run(vector<string> args) {
         if (!old.empty() && !o)
             o = &none;
         if (times[r.name] > 1)
-            r.name = utf8(files[k].path);
+            r.name = x.where;
         print(r, o, all);
         count[r.verdict]++;
         lost |= r.verdict == Verdict::Broken;
@@ -397,7 +552,7 @@ static int run(vector<string> args) {
     out("\nOldest processor: %s. %zu files: %d with code that has no check, %d undecided, %d with checks "
         "only, "
         "%d with nothing newer",
-        c->name, now.size(), problems, count[Verdict::Undecided], count[Verdict::Checked],
+        c->name, now.all.size(), problems, count[Verdict::Undecided], count[Verdict::Checked],
         count[Verdict::Nothing]);
     if (count[Verdict::NoCaller])
         out(", %d where nothing calls the newer code", count[Verdict::NoCaller]);
@@ -410,7 +565,7 @@ static int run(vector<string> args) {
     out(".\n");
     if (problems)
         return 1;
-    return lost || unread == (int)now.size() ? 2 : 0;
+    return lost || unread == (int)now.all.size() ? 2 : 0;
 }
 
 #ifdef _WIN32

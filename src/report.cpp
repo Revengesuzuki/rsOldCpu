@@ -1,7 +1,6 @@
 #include "report.hpp"
 #include <algorithm>
 #include <cctype>
-#include <fstream>
 #include <regex>
 #include <string_view>
 
@@ -58,9 +57,8 @@ string printable(string s) {
     return s;
 }
 
-static bool readFile(const std::filesystem::path &path, vector<u8> &out, u64 &size) {
-    std::ifstream in(path, std::ios::binary | std::ios::ate);
-    if (!in || in.tellg() < 0)
+static bool readFile(std::istream &in, vector<u8> &out, u64 &size) {
+    if (!in.seekg(0, std::ios::end) || in.tellg() < 0)
         return false;
     size = (u64)in.tellg();
     auto grow = [&](u64 to) {
@@ -78,10 +76,9 @@ static bool readFile(const std::filesystem::path &path, vector<u8> &out, u64 &si
 }
 
 // Is the table of symbols, with the long names behind it, the last thing in a file of SIZE bytes?
-static bool endsInSymbols(const std::filesystem::path &path, const Image &image, u64 size) {
+static bool endsInSymbols(std::istream &in, const Image &image, u64 size) {
     const u64 names = image.symbolTable + u64(image.symbols) * 18;
     u32 bytes = 0;
-    std::ifstream in(path, std::ios::binary);
     if (!image.symbols || !in.seekg((std::streamoff)names) || !in.read((char *)&bytes, sizeof bytes))
         return false;
     const u64 end = names + bytes;
@@ -323,18 +320,38 @@ static vector<Source> partsOf(const vector<Finding> &findings) {
 
 FileReport checkFile(const std::filesystem::path &path, const string &name, IsaSet has, bool x86,
                      const std::filesystem::path &folder) {
+    return checkFile(Place(path), name, has, x86, folder);
+}
+
+FileReport checkFile(const Place &place, const string &name, IsaSet has, bool x86,
+                     const std::filesystem::path &folder) {
     FileReport r;
     r.name = name;
-    r.named = namedAfterCpu(name);
+    // "app_v2.zip" is the second version of something, and not made for a processor
+    string around = place.around;
+    for (size_t k; (k = around.find("_v")) != string::npos;)
+        around[k] = '-';
+    r.named =
+        namedAfterCpu(place.package ? place.package->files[place.file].name : name) || namedAfterCpu(around);
     vector<u8> bytes;
     u64 size = 0;
-    if (std::error_code e; std::filesystem::is_directory(path, e)) {
+    if (std::error_code e; !place.package && std::filesystem::is_directory(place.path, e)) {
         r.verdict = Verdict::NotChecked;
         r.why = "a link to another folder, name that folder to check it";
         return r;
     }
-    if (!readFile(path, bytes, size)) {
-        r.why = "cannot be read";
+    auto in = place.open(&r.why);
+    if (!in && !r.why.empty()) { // in a package
+        if (r.why.rfind("damaged", 0))
+            r.verdict = Verdict::NotChecked;
+        return r;
+    }
+    if (!in || !readFile(*in, bytes, size)) {
+        r.why = place.package ? "damaged, it cannot be unpacked" : "cannot be read";
+        if (place.package && *place.package->left < 0) {
+            r.verdict = Verdict::NotChecked;
+            r.why = "its package is too large when it is unpacked, unpack it first";
+        }
         return r;
     }
     Analysis a;
@@ -344,10 +361,11 @@ FileReport checkFile(const std::filesystem::path &path, const string &name, IsaS
     // strip takes it away and leaves that place in the header, and then nothing follows the program, or
     // only its symbols.
     if (a.image.kind != Image::Kind::Broken && u64(a.image.dir[4][0]) + a.image.dir[4][1] > size &&
-        size != Image::contentEnd(a.image.f) && !endsInSymbols(path, a.image, size)) {
+        size != Image::contentEnd(a.image.f) && !endsInSymbols(*in, a.image, size)) {
         r.why = "damaged, a part of the file is missing";
         return r;
     }
+    in.reset();
     if (loaded && a.image.repeated()) {
         r.verdict = Verdict::NotChecked;
         r.why = "its sections show the same bytes again and again";
@@ -480,7 +498,7 @@ FileReport checkFile(const std::filesystem::path &path, const string &name, IsaS
     }
     Symbols symbols;
     if (!uses.empty()) {
-        symbols.load(a.image, path, folder);
+        symbols.load(a.image, place, folder);
         if (symbols.found())
             a.symbols = &symbols;
     }

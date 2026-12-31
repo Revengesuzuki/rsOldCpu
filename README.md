@@ -2,9 +2,9 @@
 
 Does your Windows release still start on the oldest processor you promise?
 
-A build can pick up newer CPU instructions without anyone deciding it: a compiler flag, a library update, a build machine that tunes for itself. The program then dies with "illegal instruction" on older machines and works on yours. rsOldCpu reads the finished `.exe` and `.dll` files, lists functions that need a newer processor, says whether a CPU check stands in front of them and which library brought them. It never runs the files.
+A build can pick up newer CPU instructions without anyone deciding it: a compiler flag, a library update, a build machine that tunes for itself. The program then dies with "illegal instruction" on older machines and works on yours. rsOldCpu reads the finished `.exe` and `.dll` files, lists functions that need a newer processor, says whether a CPU check stands in front of them and which library brought them. It looks into packages such as `.zip`, `.nupkg`, `.whl` and `.vsix` too. It never runs the files.
 
-Status: version 1.0.0 is the current release. What changed is in [CHANGELOG.md](CHANGELOG.md), what comes next in [PLAN.md](PLAN.md).
+Status: version 2.0.0 is the current release. What changed is in [CHANGELOG.md](CHANGELOG.md), what comes next in [PLAN.md](PLAN.md).
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/how-light.webp"><img width="100%" src="docs/images/art/how-dark.webp" alt="Three steps. Name the oldest processor you promise. The finished files are read, never run. Functions that need a newer one are listed."></picture>
 
@@ -14,6 +14,7 @@ Status: version 1.0.0 is the current release. What changed is in [CHANGELOG.md](
 
     rsoldcpu check app.exe plugin.dll --cpu nehalem
     rsoldcpu check release/ --cpu x86-64-v2 --old previous-release/
+    rsoldcpu check app-2.1.zip --old app-2.0.zip
     rsoldcpu cpus
 
 On Windows take `rsoldcpu.exe` from the releases of this repository. On other systems [build it](#build).
@@ -44,12 +45,21 @@ Addresses are relative to the start of the image, in hexadecimal. In a folder th
 | Option | Effect |
 |---|---|
 | `--cpu NAME` | The oldest processor you support, from `rsoldcpu cpus`. Default is `windows10`: SSE3 and CMPXCHG16B, nothing else. |
-| `--old PATH` | The previous release. Files are matched by path, upper and lower case count as the same. If there is one file on each side, the name may have changed. Only instruction sets that the old file did not already use without a check count as problems. |
+| `--old PATH` | The previous release: a file, a folder or a package. Files are matched by path, upper and lower case count as the same. If there is one file on each side, the name may have changed. Only instruction sets that the old file did not already use without a check count as problems. |
 | `--symbols PATH` | A folder with the `.pdb` files, when they are not next to the programs |
 | `--all` | Lists everything. |
 | `--strict` | Files named after a processor count too. Normally their loader does the check, so they are only mentioned. `codec-avx2.dll` is such a name, and so is every file or folder that ends in `_v2`, `_v3` or `_v4`. |
 | `--x86` | Checks 32-bit files too. The rules for them missed their accuracy target: 5 of 34 packages with an alarm were wrong. |
 | `--jobs N` | Files checked at the same time, default 2. Most files take less than a second. A 31 MB program took 25 seconds, a 290 MB library 85 seconds and 3.6 GB of memory, and one of 406 MB less than 3 minutes and 6.2 GB. |
+
+### Packages
+
+A package can stand wherever a file or a folder can, and packages in a folder are opened as well. The program reads `.zip` and what is built on it (`.nupkg`, `.whl`, `.vsix`, `.jar`, `.msix`, `.appx`, their bundles, `.xpi` and `.egg`), `.tar`, `.tar.gz`, `.tgz`, `.gem` and `.crate`, and packages in those, up to three deep. It unpacks them in memory and writes nothing to the disk.
+
+- A file in a package has the name of the package in front of its own: `tools.zip/bin/app.exe`. When you name the package itself, that part is left out, and so is a folder that all programs in it share, such as `app-2.1/`. That way two releases can be compared.
+- A `.pdb` file in the package counts as lying next to the program.
+- `.7z`, `.rar`, `.cab`, `.msi`, `.tar.xz`, `.tar.bz2` and `.tar.zst`, files with a password, and files in a `.zip` that were packed with another method than "deflate" are "not checked". Unpack those first. An installer that ends in `.exe` is not opened.
+- Each file can have 1.5 GB when it is unpacked, and a package 2 GB and 50 times its own size, with 10 KB counted for each name in it. What goes beyond is "not checked".
 
 ### Which library is it?
 
@@ -72,7 +82,7 @@ Without it the report has addresses only, and a note names the missing `.pdb` fi
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/action-light.webp"><img align="right" width="110" src="docs/images/art/action-dark.webp" alt=""></picture>
 
-    - uses: Revengesuzuki/rsOldCpu@v1.0.0
+    - uses: Revengesuzuki/rsOldCpu@v2.0.0
       with:
         path: |
           build/Release
@@ -83,7 +93,7 @@ The step fails with the exit codes above, and the report is also on the summary 
 
 | Input | Meaning |
 |---|---|
-| `path` | Files or folders, one per line |
+| `path` | Files, folders or packages, one per line |
 | `cpu` | As `--cpu`, default `windows10` |
 | `old` | As `--old`. Your workflow has to fetch the previous release first. |
 | `symbols` | As `--symbols` |
@@ -113,7 +123,7 @@ The rules were frozen and then measured on 1,459 packages that nobody had looked
 - Drivers and EFI programs are read like other files. None of the 208 that were tried raised an alarm, so how often one would be wrong is not known. A driver that asks with `ExIsProcessorFeaturePresent` gets a wrong one.
 - An installer is checked as the program it is. What it unpacks is not looked at.
 - Pentium and Celeron models often lack AVX although their family has it. Choose `nehalem` or `westmere` for those.
-- 32-bit, ARM64, ARM64EC, .NET and packed files (UPX, Petite, VMProtect and others of their kind) are reported as not checked. So are files where most of the code cannot be found, which happens without a complete unwind table. Programs built with Go 1.3, 1.6, 1.8 and 1.9 and many EFI programs were like that. A few large files are not checked because their functions overlap too much, such as the compilers of GCC 16 and some programs written in OCaml. A file that was made to keep the program busy is not checked either, after a minute at most in the cases that were tried.
+- 32-bit, ARM64, ARM64EC, .NET and packed files (UPX, Petite, VMProtect and others of their kind) are reported as not checked. So are files where most of the code cannot be found, which happens without a complete unwind table. Programs built with Go 1.3, 1.6, 1.8 and 1.9 and many EFI programs were like that. A few large files are not checked because their functions overlap too much, such as the compilers of GCC 16 and some programs written in OCaml. A file that was made to keep the program busy is not checked either, after a minute at most in the cases that were tried. A package can hold many of those.
 
 The rules are described in [docs/rules.md](docs/rules.md).
 
