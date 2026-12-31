@@ -493,6 +493,9 @@ void Analysis::buildFunction(u32 a) {
                         f.unresolved = true;
                     else
                         for (u32 t : T) {
+                            // many jumps can share one table, and each of them leads to all of its entries
+                            if (++entries > 10000000 + image.f.size())
+                                throw GaveUp();
                             lead.insert(t);
                             st.push_back(t);
                         }
@@ -782,13 +785,9 @@ bool Analysis::leaves(Fn &f, const std::pair<int, u32> &c) {
 // x86: how many bytes of arguments a call takes off the stack. For functions of other modules and calls
 // through a pointer: all that was pushed for it, unless the caller cleans up.
 u32 Analysis::cleanup(const Blk &b, const Ins &x) {
-    if (auto it = indexOf.find(x.tgt);
-        x.op == Op::Call && it != indexOf.end() && importThunk(x.tgt).empty()) {
-        for (auto &z : functions[it->second].blocks)
-            if (!z.code.empty() && z.code.back().op == Op::Ret)
-                return u32(z.code.back().iv);
-        return 0;
-    }
+    if (x.op == Op::Call)
+        if (auto &to = callee(x.tgt); to.index >= 0 && to.import.empty())
+            return to.pops;
     size_t k = &x - b.code.data();
     for (size_t j = k + 1; j < b.code.size() && j < k + 4; j++)
         if (b.code[j].op == Op::AddImm && b.code[j].dst == 4)

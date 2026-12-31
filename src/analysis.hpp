@@ -121,6 +121,10 @@ struct Analysis {
     bool stopsPolitely();
     bool inPdata(u32 r);
     bool newer(const Fn &f) const { return f.isas & ~allow; }
+    // Blocks visited to name the branches in the report. A video encoder needs 170 million, most files less
+    // than one million. When it gets too much, the report names no more of them.
+    mutable u64 searched = 0;
+    bool searchedEnough() const { return searched > 600000000 + 10 * u64(image.f.size()); }
 
   private:
     friend struct Walk;
@@ -153,12 +157,16 @@ struct Analysis {
     struct Callee { // what a direct call goes to, kept because the same functions are called again and again
         string import;
         bool feature, exported,
-            foreign; // by its name: tells about the CPU, as import or export; in otherModules
-        int index;   // in FUNCTIONS, or -1
+            foreign;  // by its name: tells about the CPU, as import or export; in otherModules
+        int index;    // in FUNCTIONS, or -1
+        u32 pops = 0; // x86: bytes of arguments that it takes off the stack
     };
     std::unordered_map<u32, Callee> callees;
     const Callee &callee(u32 t);
     u64 steps = 0; // blocks and instructions visited while following CPU information
+
+    u64 entries = 0;                     // of all jump tables together
+    std::set<std::pair<i64, i64>> lists; // that were looked at for initialisers
 
     // Of 2,033 files the slowest needed 375 million steps, and a library of 290 MB 600 million
     void spend(u64 n) {
@@ -223,6 +231,7 @@ struct Analysis {
     bool needsTracking(Fn &f);
     void trackAll();
     bool ownCpuCheck();
+    static i64 constantInCx(const Blk &b, size_t k);
     void raise(u32 t, int level, u32 from);
     void raiseTable(u32 d, int level, u32 from);
     void spreadOnce();

@@ -122,17 +122,19 @@ static string label(const Analysis &a, u32 rva) {
 }
 
 // Does one outcome of the branch at the end of block TEST keep block TARGET from running?
-static bool decides(const Fn &f, int entry, int test, int target) {
+static bool decides(const Analysis &a, const Fn &f, int entry, int test, int target) {
     vector<int> outcomes = f.blocks[test].next;
     if (f.blocks[test].code.back().op == Op::Jcc && outcomes.size() < 2)
         outcomes.push_back(-1); // leaves the function
     for (int only : outcomes) {
         vector<char> seen(f.blocks.size());
+        a.searched += f.blocks.size() / 64;
         vector<int> open{entry};
         seen[entry] = 1;
         while (!open.empty() && !seen[target]) {
             int b = open.back();
             open.pop_back();
+            a.searched++;
             for (int s : f.blocks[b].next)
                 if (!seen[s] && (b != test || s == only)) {
                     seen[s] = 1;
@@ -147,7 +149,10 @@ static bool decides(const Fn &f, int entry, int test, int target) {
 
 // The nearest block with KIND, a test or a possible one, that decides whether block TARGET runs, or -1. When
 // only several of them together decide, the nearest one.
-static int nearest(const Fn &f, int target, bool Blk::*kind) {
+static int nearest(const Analysis &a, const Fn &f, int target, bool Blk::*kind) {
+    a.searched += f.blocks.size() / 64;
+    if (a.searchedEnough())
+        return -1;
     int entry = 0, near = -1, tries = 0;
     for (size_t b = 0; b < f.blocks.size(); b++)
         if (f.blocks[b].a == f.a)
@@ -155,7 +160,7 @@ static int nearest(const Fn &f, int target, bool Blk::*kind) {
     vector<char> seen(f.blocks.size());
     vector<int> back{target};
     seen[target] = 1;
-    for (size_t k = 0; k < back.size(); k++)
+    for (size_t k = 0; k < back.size(); k++, a.searched++)
         for (int p : f.blocks[back[k]].prev) {
             if (seen[p])
                 continue;
@@ -165,31 +170,36 @@ static int nearest(const Fn &f, int target, bool Blk::*kind) {
                 continue;
             if (near < 0)
                 near = p;
-            if (tries++ < 100 && decides(f, entry, p, target))
+            if (tries++ < 100 && !a.searchedEnough() && decides(a, f, entry, p, target))
                 return p;
         }
     return near;
 }
 
-static int testBefore(const Fn &f, int target) {
-    return f.blocks[target].soft ? nearest(f, target, &Blk::maybe) : -1;
+static int testBefore(const Analysis &a, const Fn &f, int target) {
+    return f.blocks[target].soft ? nearest(a, f, target, &Blk::maybe) : -1;
 }
 
 // The branch that keeps block TARGET from running, for blocks behind a check
-static u32 checkBefore(const Fn &f, int target) {
-    int t = nearest(f, target, &Blk::test);
+static u32 checkBefore(const Analysis &a, const Fn &f, int target) {
+    int t = nearest(a, f, target, &Blk::test);
     return t < 0 ? 0 : f.blocks[t].code.back().rva;
 }
 
 // Who calls it, up to start-up or the first caller nobody calls. With CHECK, stop at the branch that guards
 // it.
 static vector<string> callPath(const Analysis &a, const Fn &f, bool plain, u32 *check) {
+    constexpr size_t longest = 200; // among the files from packages none has more than 70
     vector<string> path{label(a, f.a)};
     std::set<u32> seen{f.a};
     for (const Fn *g = &f;;) {
         u32 up = plain ? g->plainFrom : g->from;
         if (!up)
             break;
+        if (path.size() >= longest) {
+            path.push_back("...");
+            break;
+        }
         if (!a.indexOf.count(up)) { // a pointer table
             path.push_back("table " + hex(up));
             auto it = a.nodeFrom.find(up);
@@ -207,7 +217,7 @@ static vector<string> callPath(const Analysis &a, const Fn &f, bool plain, u32 *
             for (auto *uses : {&g->calls, &g->ptrs})
                 for (auto &[block, target] : *uses)
                     if (target == below && block >= 0 && g->blocks[block].guard && !*check)
-                        *check = checkBefore(*g, block);
+                        *check = checkBefore(a, *g, block);
             for (auto &b : g->blocks)
                 if (b.test && !*check)
                     *check = b.code.back().rva;
@@ -219,15 +229,16 @@ static vector<string> callPath(const Analysis &a, const Fn &f, bool plain, u32 *
 }
 
 // The same for the place where F calls TO or takes its address. -1 as well when one such place has no test.
-static int testBeforeUse(const Fn &f, u32 to) {
+static int testBeforeUse(const Analysis &a, const Fn &f, u32 to) {
     int found = -1;
+    a.searched += f.calls.size() + f.ptrs.size() + f.data.size();
     for (auto *uses : {&f.calls, &f.ptrs, &f.data})
         for (auto &[block, target] : *uses) {
             if (target != to || block < 0 || f.blocks[block].guard)
                 continue;
             auto &b = f.blocks[block];
             bool leaves = b.maybe && b.code.back().op == Op::Jcc && b.code.back().tgt == to;
-            int t = leaves ? block : testBefore(f, block);
+            int t = leaves ? block : testBefore(a, f, block);
             if (t < 0)
                 return -1;
             if (found < 0)
@@ -253,14 +264,15 @@ static void possibleChecks(const Analysis &a, const Fn &f, Finding &d) {
     for (size_t b = 0; b < f.blocks.size(); b++)
         for (auto &x : f.blocks[b].code)
             if (x.rva == d.at && d.maybe.empty())
-                if (int t = testBefore(f, (int)b); t >= 0)
+                if (int t = testBefore(a, f, (int)b); t >= 0)
                     d.maybe.push_back(possible(a, f, t));
     std::set<u32> seen{f.a};
-    for (u32 to = f.a, up = f.from; d.maybe.size() < limit && up && seen.insert(up).second;) {
+    for (u32 to = f.a, up = f.from;
+         d.maybe.size() < limit && up && !a.searchedEnough() && seen.insert(up).second;) {
         u32 next = 0;
         if (auto it = a.indexOf.find(up); it != a.indexOf.end()) {
             auto &g = a.functions[it->second];
-            if (int t = testBeforeUse(g, to); t >= 0)
+            if (int t = testBeforeUse(a, g, to); t >= 0)
                 d.maybe.push_back(possible(a, g, t));
             next = g.from;
         } else if (auto table = a.nodeFrom.find(up); table != a.nodeFrom.end())
@@ -514,7 +526,7 @@ FileReport checkFile(const std::filesystem::path &path, const string &name, IsaS
             for (size_t b = 0; b < f->blocks.size() && f->level != 1; b++)
                 for (auto &x : f->blocks[b].code)
                     if (x.rva == d.at && !d.check)
-                        d.check = checkBefore(*f, (int)b);
+                        d.check = checkBefore(a, *f, (int)b);
             for (auto &b : f->blocks)
                 if (b.test && !d.check && f->level != 1)
                     d.check = b.code.back().rva;
@@ -522,14 +534,18 @@ FileReport checkFile(const std::filesystem::path &path, const string &name, IsaS
                 d.path = callPath(a, *f, false, &d.check);
         } else if (level >= 2)
             d.path = callPath(a, *f, a.asksCpu && f->plain && alarm, nullptr);
-        if (d.result == Result::Undecided && level >= 2)
+        if (d.result == Result::Undecided && level >= 2) {
             possibleChecks(a, *f, d);
+            d.searched = !a.searchedEnough();
+        }
         if (d.result == Result::NoCheck)
             r.noCheck |= d.isas;
         if (d.result == Result::Undecided)
             r.undecided |= d.isas;
         r.findings.push_back(std::move(d));
     }
+    if (a.searchedEnough())
+        r.remarks.push_back("too many branches to look for the check in front of every function");
     std::stable_sort(r.findings.begin(), r.findings.end(),
                      [](auto &x, auto &y) { return x.result < y.result; });
 

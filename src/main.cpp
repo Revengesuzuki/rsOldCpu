@@ -161,7 +161,7 @@ static void print(FileReport &r, const FileReport *old, bool all) {
             printf("      %s branch at %x in %x%s%s\n",
                    &m == &d.maybe[0] ? "possible check:" : "            or:", m.at, m.function,
                    m.test.empty() ? "" : ", ", m.test.c_str());
-        if (d.maybe.empty() && d.result == Result::Undecided && !d.path.empty())
+        if (d.maybe.empty() && d.searched && d.result == Result::Undecided && !d.path.empty())
             printf("      no branch on this path looks like a check\n");
         if (d.check)
             printf("      check: branch at %x\n", d.check);
@@ -282,15 +282,18 @@ static int run(vector<string> args) {
     std::map<string, int> times; // files from different folders can have the same name
     for (auto &r : now)
         times[r.name]++;
+    std::map<string, const FileReport *> exact, similar; // the first file with that name
+    for (auto &t : then) {
+        exact.emplace(t.name, &t);
+        similar.emplace(folded(t.name), &t);
+    }
     for (size_t k = 0; k < now.size(); k++) {
         FileReport &r = now[k];
-        const FileReport *o = nullptr;
-        for (auto &t : then)
-            if (pair || t.name == r.name || (!o && folded(t.name) == folded(r.name))) {
-                o = &t;
-                if (t.name == r.name)
-                    break;
-            }
+        const FileReport *o = pair ? &then[0] : nullptr;
+        if (auto t = exact.find(r.name); !o && t != exact.end())
+            o = t->second;
+        if (auto t = similar.find(folded(r.name)); !o && t != similar.end())
+            o = t->second;
         if (!old.empty() && !o && r.noCheck)
             r.remarks.push_back("the previous release has no file with this path");
         if (!old.empty() && o && (o->verdict == Verdict::NotChecked || o->verdict == Verdict::Broken)) {

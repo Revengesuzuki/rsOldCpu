@@ -20,6 +20,7 @@ struct Finding {
     u32 check = 0;       // the branch that keeps it from running, or 0
     // undecided: branches on the path that may be the check, the nearest first, one for each function
     vector<Possible> maybe;
+    bool searched = true; // for them; false when the file has too many
 };
 
 enum class Verdict { Nothing, Alarm, Undecided, Checked, NoCaller, NotChecked, Broken };

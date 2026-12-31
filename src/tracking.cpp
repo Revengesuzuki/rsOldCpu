@@ -66,6 +66,12 @@ const Analysis::Callee &Analysis::callee(u32 t) {
     c.foreign = otherModuleThunk(t);
     auto f = indexOf.find(t);
     c.index = f == indexOf.end() ? -1 : f->second;
+    if (x86() && c.index >= 0)
+        for (auto &b : functions[c.index].blocks)
+            if (!b.code.empty() && b.code.back().op == Op::Ret) {
+                c.pops = u32(b.code.back().iv);
+                break;
+            }
     return callees.emplace(t, std::move(c)).first->second;
 }
 
@@ -520,7 +526,7 @@ void Walk::store(Val a, u8 c) {
         if (!A.x86() && (c & 1) && a.v >= 8 && a.v < 256 &&
             A.outPointers[f.a].insert(4 * 0x100000 + a.v).second)
             A.changed = true;
-    } else if (a.k == 3 && (c & 1) && (a.v & 0xfffff) < 4096) {
+    } else if (a.k == 3 && (c & 1) && a.v >= 0 && a.v < 4 * 0x100000 && (a.v & 0xfffff) < 4096) {
         if (A.outPointers[f.a].insert(a.v).second)
             A.changed = true;
     }
@@ -542,15 +548,15 @@ void Walk::pass(u32 t, bool tail) {
                 if (A.argMemory[t].insert(i * 0x100000 + (*g - v.v)).second)
                     A.changed = true;
         }
-        if (v.k == 2)
-            for (auto &z : stk)
-                if ((z.second & real) && z.first >= v.v && z.first < v.v + 128 && (v.v < -0) &&
-                    A.argMemory[t].insert(i * 0x100000 + z.first - v.v).second)
+        if (v.k == 2 && v.v < 0)
+            for (int z = 0; z < 128; z++)
+                if (auto q = stk.find(v.v + z);
+                    q != stk.end() && (q->second & real) && A.argMemory[t].insert(i * 0x100000 + z).second)
                     A.changed = true;
         if (v.k == 3 && am != A.argMemory.end())
-            for (i64 z : am->second)
-                if (z >= v.v && z < v.v + 128 && (z >> 20) == (v.v >> 20) && t != f.a &&
-                    A.argMemory[t].size() < 64 && A.argMemory[t].insert(i * 0x100000 + z - v.v).second)
+            for (auto z = am->second.lower_bound(v.v); z != am->second.end() && *z < v.v + 128; ++z)
+                if ((*z >> 20) == (v.v >> 20) && t != f.a && A.argMemory[t].size() < 64 &&
+                    A.argMemory[t].insert(i * 0x100000 + *z - v.v).second)
                     A.changed = true;
     }
     u32 live = A.liveArguments(A.functions[A.callee(t).index]);
@@ -562,6 +568,7 @@ void Walk::pass(u32 t, bool tail) {
     }
     if (auto p = A.outPointers.find(t); p != A.outPointers.end()) {
         auto cp = p->second;
+        A.spend(50 * cp.size());
         for (i64 z : cp) {
             int i = z >> 20;
             if (i == 4) {
@@ -634,17 +641,8 @@ void Walk::call(const Ins &x, bool ha, Val a) {
     }
     if (to.exported)
         o |= 1;
-    if (feature && nm == "IsProcessorFeaturePresent") {
-        i64 w = -1;
-        for (auto &y : b.code) {
-            if (&y == &x)
-                break;
-            if (y.wr >> 1 & 1)
-                w = (y.op == Op::Mov && y.imm) ? y.iv : -1;
-        }
-        if (w == 23)
-            feature = false;
-    }
+    if (feature && nm == "IsProcessorFeaturePresent" && A.constantInCx(b, &x - b.code.data()) == 23)
+        feature = false;
     if (feature) {
         o = 1;
         if (nm[0] != 'I' && nm[0] != 'G')
@@ -936,7 +934,7 @@ State Walk::block(int block, State state, bool last) {
     s = state;
     fin = last;
     unset = false;
-    A.spend(f.blocks[k].code.size());
+    A.spend(f.blocks[k].code.size() + f.blocks[k].next.size());
     for (auto &x : f.blocks[k].code)
         instruction(x);
     branch();

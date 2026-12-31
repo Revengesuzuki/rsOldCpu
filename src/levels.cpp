@@ -91,7 +91,7 @@ void Analysis::solve(Fn &f, vector<char> &tb, int en, vector<char> &out) {
         while (!st.empty() && !reached) {
             int b = st.back();
             st.pop_back();
-            spend(1);
+            spend(1 + pre[b].size() / 8);
             for (int p : pre[b]) {
                 if (mark[p] == B)
                     continue;
@@ -232,6 +232,7 @@ void Analysis::fillGaps() {
 bool Analysis::overlapping() {
     if (functions.empty())
         return false;
+    // in a damaged or malicious file many sections can show the same bytes
     farthest = std::max(farthest, functions.back().b);
     if (instructions <= 1000000)
         return false;
@@ -239,6 +240,7 @@ bool Analysis::overlapping() {
     for (auto &z : image.s)
         if (z.x && farthest > z.va)
             bytes += std::min(farthest - z.va, z.rsz);
+    bytes = std::min<u64>(bytes, image.f.size());
     return instructions > 1000000 + (pdata.empty() ? bytes / 2 : bytes);
 }
 
@@ -284,7 +286,8 @@ void Analysis::findInitialisers() {
                                   return image.pointer(u32(c), z) && z == 0;
                               }();
                     if ((nm == "_initterm" || nm == "_initterm_e" || st) && c > 0 && dx > c &&
-                        dx - c < 200000) {
+                        dx - c < 200000 && lists.insert({c, dx}).second) {
+                        spend(dx - c);
                         vector<u32> v;
                         bool good = true;
                         for (i64 a = c; a < dx; a += image.step) {
@@ -305,8 +308,8 @@ void Analysis::findInitialisers() {
                         if (good)
                             for (u32 a : v) {
                                 buildFunction(a);
-                                roots.push_back(a);
-                                initialisers.insert(a);
+                                if (initialisers.insert(a).second)
+                                    roots.push_back(a);
                             }
                     }
                     c = dx = -1;
@@ -608,14 +611,19 @@ bool Analysis::ownCpuCheck() {
                                                     : "");
                 if (nm != "IsProcessorFeaturePresent" && nm != "GetEnabledXStateFeatures")
                     continue;
-                i64 w = -1;
-                for (size_t j = 0; j < k; j++)
-                    if (b.code[j].wr >> 1 & 1)
-                        w = (b.code[j].op == Op::Mov && b.code[j].imm) ? b.code[j].iv : -1;
+                const i64 w = constantInCx(b, k);
                 if (nm[0] == 'G' || (w != 23 && w != 10 && w != -1 && w >= 6 && w != 12))
                     return true;
             }
     return false;
+}
+
+// The constant that the code in front of instruction K puts into ECX, or -1
+i64 Analysis::constantInCx(const Blk &b, size_t k) {
+    while (k-- > 0)
+        if (b.code[k].wr >> 1 & 1)
+            return b.code[k].op == Op::Mov && b.code[k].imm ? b.code[k].iv : -1;
+    return -1;
 }
 
 void Analysis::raise(u32 t, int l, u32 fr) {
@@ -793,6 +801,7 @@ void Analysis::countFreeSteps() {
         while (!st.empty() && f.steps < 4) {
             auto [g, d] = st.back();
             st.pop_back();
+            spend(20 * by[g].size());
             for (int u : by[g]) {
                 // functions with newer code of their own belong to the same variant and prove nothing
                 int e = d + (!thunkish(u) && !newer(functions[u]));

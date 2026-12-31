@@ -23,9 +23,14 @@ const Section *Image::sec(u32 r) const {
     auto in = [&](const Section &x) { return r >= x.va && r - x.va < std::max(x.vsz, x.rsz); };
     if (last < s.size() && in(s[last]))
         return &s[last];
-    for (size_t k = 0; k < s.size(); k++)
+    size_t k = 0;
+    if (ordered) // a file can have tens of thousands of sections
+        k = std::upper_bound(s.begin(), s.end(), r, [](u32 v, auto &x) { return v < x.va; }) - s.begin();
+    for (k -= k > 0; k < s.size(); k++)
         if (in(s[k]))
             return &s[last = k];
+        else if (ordered)
+            break;
     return nullptr;
 }
 
@@ -118,6 +123,17 @@ const char *Image::hole() const {
     // Functions in the unwind table. No code starts with zeros. Debug builds of Visual C++ keep empty entries
     // in front of the others, and a table for a switch inside of a function can have 1,489 zeros.
     const u32 count = step == 8 && dir[3][0] ? dir[3][1] / 12 : 0;
+    // every place in the code with 4,096 zeros in a row: looked for once, because entries can overlap
+    vector<std::pair<u32, u32>> gaps;
+    for (auto &x : s)
+        if (const u8 *p = count && x.x ? at(x.va, x.rsz) : nullptr)
+            for (u32 n = 0, from = 0; n <= x.rsz; n++)
+                if (n == x.rsz || p[n]) {
+                    if (n - from >= 4096)
+                        gaps.push_back({x.va + from, x.va + n});
+                    from = n + 1;
+                }
+    std::sort(gaps.begin(), gaps.end());
     u32 used = 0, astray = 0;
     for (u32 k = 0; k < count; k++) {
         u32 a = 0, b = 0;
@@ -131,11 +147,13 @@ const char *Image::hole() const {
             continue;
         }
         const u8 *p = b > a ? at(a, b - a) : nullptr;
-        for (u32 n = 0, run = 0; p && n < b - a; n++) {
-            run = p[n] ? 0 : run + 1;
-            if (run >= 4096 || (run >= 16 && run == n + 1))
+        if (p && b - a >= 16 && zeros(p, 16))
+            return empty;
+        auto gap =
+            std::upper_bound(gaps.begin(), gaps.end(), a, [](u32 v, const auto &x) { return v < x.second; });
+        for (; p && gap != gaps.end() && gap->first < b; ++gap)
+            if (std::min(b, gap->second) - std::max(a, gap->first) >= 4096)
                 return empty;
-        }
     }
     if (count && !used)
         return empty;
@@ -247,6 +265,7 @@ bool Image::load(vector<u8> bytes) {
             adjacent &= firmware || x.va == (end + unit - 1) / unit * unit;
             if (x.va > prior.va) // the padding of one can reach into the next
                 prior.rsz = std::min(prior.rsz, x.va - prior.va);
+            ordered &= u64(prior.va) + std::max(prior.vsz, prior.rsz) <= x.va;
         }
         s.push_back(x);
     }

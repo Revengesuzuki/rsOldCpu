@@ -72,4 +72,5 @@ struct Image {
   private:
     u32 flags = 0, native = 0; // from the .NET header
     mutable size_t last = 0;   // the section found last, usually the next one too
+    bool ordered = true;       // no section begins before the end of the one in front of it
 };
