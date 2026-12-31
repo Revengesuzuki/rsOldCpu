@@ -31,6 +31,7 @@ jobs:
           Copy-Item build\Release\rsoldcpu.exe "tool folder"
           $tool = (Resolve-Path "tool folder\rsoldcpu.exe").Path
           Copy-Item build\tests\Release\silent.exe "my project\app.exe"
+          Copy-Item build\tests\Release\silent.pdb "my project"
           Copy-Item build\tests\Release\asks.exe "my project\sub\çalış 日本.dll"
           Copy-Item build\tests\Release\asks.exe outside\other.dll
           cmd /c mklink /J "my project\link" outside | Out-Null
