@@ -218,6 +218,9 @@ void Watch::load(Watched &p, HANDLE file, u64 base) {
         m = std::make_shared<const Module>(Place(fs::path(path)), l.name, answers.has, run.symbols);
         if (!m->why.empty())
             tell("note: " + printable(l.name) + " was not read, " + m->why + "\n");
+        if (m->unsure)
+            tell("note: " + std::to_string(m->unsure) + " places in " + printable(l.name) +
+                 " can be read in two ways and are not watched\n");
         if (!m->unread.empty())
             tell("note: " + printable(l.name) + " may ask about the processor in " +
                  std::to_string(m->unread.size()) +
@@ -309,13 +312,14 @@ bool Watch::hit(Watched &p, HANDLE thread, u64 at, bool &stop) {
         c.Rax = u32(v), c.Rdx = v >> 32;
         c.Rip += b.stop.length;
     } else {
-        report(p, b, c);
+        const Module *module = b.module;
+        const u32 owner = module->owner(b.rva);
+        // each function is listed once, and another process can have come to it before
+        if (!seen.count({module, owner}))
+            report(p, b, c);
         stop = !run.all;
         if (stop) // the place itself, until the process has ended
             return SetThreadContext(thread, &c), true;
-        // each function is listed once
-        const u32 owner = b.module->owner(b.rva);
-        const Module *module = b.module;
         seen.insert({module, owner});
         for (auto &[place, other] : p.breaks)
             if (other.on && other.module == module && other.stop.kind == Stop::Newer &&
@@ -344,7 +348,8 @@ int Watch::loop(DWORD first) {
                 tell("note: the program has started a 32-bit one, which runs with the answers of this "
                      "computer\n");
             }
-            load(p, e.u.CreateProcessInfo.hFile, (u64)e.u.CreateProcessInfo.lpBaseOfImage);
+            if (!over)
+                load(p, e.u.CreateProcessInfo.hFile, (u64)e.u.CreateProcessInfo.lpBaseOfImage);
             if (e.u.CreateProcessInfo.hFile)
                 CloseHandle(e.u.CreateProcessInfo.hFile);
             break;
@@ -355,7 +360,8 @@ int Watch::loop(DWORD first) {
             p.threads.erase(e.dwThreadId);
             break;
         case LOAD_DLL_DEBUG_EVENT:
-            load(p, e.u.LoadDll.hFile, (u64)e.u.LoadDll.lpBaseOfDll);
+            if (!over)
+                load(p, e.u.LoadDll.hFile, (u64)e.u.LoadDll.lpBaseOfDll);
             if (e.u.LoadDll.hFile)
                 CloseHandle(e.u.LoadDll.hFile);
             break;

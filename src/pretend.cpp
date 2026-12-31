@@ -139,6 +139,21 @@ int Answers::feature(u32 number) const {
     return -1;
 }
 
+// Of the instruction at RVA, or 0
+static u8 lengthOf(const Image &image, u32 rva) {
+    static const ZydisDecoder decoder = [] {
+        ZydisDecoder d;
+        ZydisDecoderInit(&d, ZYDIS_MACHINE_MODE_LONG_64, ZYDIS_STACK_WIDTH_64);
+        return d;
+    }();
+    ZydisDecodedInstruction i;
+    for (u32 n = 15; n; n--) // fewer at the end of a section
+        if (const u8 *p = image.at(rva, n))
+            return ZYAN_SUCCESS(ZydisDecoderDecodeInstruction(&decoder, nullptr, p, n, &i)) ? i.length
+                                                                                            : u8(0);
+    return 0;
+}
+
 Module::Module(const Place &place, const string &n, IsaSet has, const std::filesystem::path &folder)
     : name(n) {
     Analysis a;
@@ -167,18 +182,55 @@ Module::Module(const Place &place, const string &n, IsaSet has, const std::files
     else
         why = "packed";
     vector<bool> read(a.image.size);
+    // A jump table that was followed too far leads into the middle of instructions, and a breakpoint there
+    // would make something else of them. So what only a table leads to has to be at the beginning of an
+    // instruction when the code is read from its first byte on as well.
+    std::map<u32, vector<u32>> lines; // the instructions behind the beginning of a piece of code
+    u32 budget = 50000000;            // of them
+    auto inLine = [&](const Fn &f, u32 rva) {
+        auto piece = std::upper_bound(a.pdata.begin(), a.pdata.end(), std::pair(rva, ~0u));
+        const bool listed = piece != a.pdata.begin() && rva < (--piece)->second;
+        const u32 from = listed ? piece->first : std::min(f.a, f.blocks.front().a),
+                  to = listed ? piece->second : std::max(f.b, rva + 1);
+        auto [line, fresh] = lines.try_emplace(from);
+        for (u32 k = from; fresh && k < to && budget; budget--) {
+            line->second.push_back(k);
+            const u8 n = lengthOf(a.image, k);
+            k += n ? n : 1;
+        }
+        return std::binary_search(line->second.begin(), line->second.end(), rva);
+    };
     for (auto &f : a.functions) {
         starts.push_back(f.a);
         if (!f.name.empty() && f.name != "ord")
             names[f.a] = f.name;
-        for (auto &b : f.blocks)
-            for (auto &x : b.code) {
-                for (u32 k = x.rva; k < x.rva + x.len && k < read.size(); k++)
-                    read[k] = true;
+        vector<bool> sure(f.blocks.size());
+        vector<int> open;
+        if (!f.blocks.empty())
+            open.push_back(Analysis::entry(f));
+        while (!open.empty()) {
+            const int k = open.back();
+            open.pop_back();
+            if (sure[(size_t)k])
+                continue;
+            sure[(size_t)k] = true;
+            const Blk &b = f.blocks[(size_t)k];
+            if (b.code.empty() || b.code.back().op != Op::JmpIndirect)
+                open.insert(open.end(), b.next.begin(), b.next.end());
+        }
+        for (size_t k = 0; k < f.blocks.size(); k++)
+            for (auto &x : f.blocks[k].code) {
+                for (u32 j = x.rva; j < x.rva + x.len && j < read.size(); j++)
+                    read[j] = true;
+                Stop stop{Stop::Newer, x.isa, x.len};
                 if (x.op == Op::Cpuid || x.mn == ZYDIS_MNEMONIC_XGETBV)
-                    stops[x.rva] = {x.mn == ZYDIS_MNEMONIC_XGETBV ? Stop::State : Stop::Cpuid, NONE, x.len};
-                else if (x.isa && !(has >> x.isa & 1))
-                    stops[x.rva] = {Stop::Newer, x.isa, x.len};
+                    stop = {x.mn == ZYDIS_MNEMONIC_XGETBV ? Stop::State : Stop::Cpuid, NONE, x.len};
+                else if (!x.isa || has >> x.isa & 1)
+                    continue;
+                if (sure[k] || inLine(f, x.rva))
+                    stops[x.rva] = stop;
+                else
+                    unsure++;
             }
     }
     for (auto &p : a.pdata)

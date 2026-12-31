@@ -41,6 +41,7 @@ struct Module {
     string name;
     std::map<u32, Stop> stops;
     vector<u32> unread; // places outside of the code that was read which look like CPUID
+    size_t unsure = 0;  // places that are left out, because they may be in the middle of an instruction
     string why;         // it was not read, and why
     // Reads the program and everything about it
     Module(const Place &place, const string &name, IsaSet has, const std::filesystem::path &folder);
