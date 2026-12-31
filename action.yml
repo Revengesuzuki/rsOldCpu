@@ -2,13 +2,13 @@ name: rsOldCpu
 description: Fails when a Windows build needs a newer processor than the oldest one you support
 inputs:
   path:
-    description: Files or folders to check, one per line
+    description: Files, folders or packages such as .zip to check, one per line
     required: true
   cpu:
     description: The oldest processor you support, a name from "rsoldcpu cpus"
     default: windows10
   old:
-    description: File or folder of the previous release. Only what it did not have counts as a problem.
+    description: File, folder or package of the previous release. Only what it did not have counts as a problem.
     default: ""
   symbols:
     description: Folder with the .pdb files, when they are not next to the programs
@@ -21,8 +21,8 @@ runs:
   steps:
     - shell: bash
       env:
-        VERSION: v1.0.0
-        SHA256: "2be4e65efdabb952c768c19e7f0e09c40b5205cdb87a6806a6e2b4c49711dffc"
+        VERSION: v2.0.0
+        SHA256: "ee1333fe3b94622206f444547158e5a535eb32b33dedcd213bb8853bb44f7f67"
         GH_TOKEN: ${{ github.token }}
         INPUT_PATH: ${{ inputs.path }}
         INPUT_CPU: ${{ inputs.cpu }}

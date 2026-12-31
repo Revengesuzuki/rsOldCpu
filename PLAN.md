@@ -827,22 +827,23 @@ Small decisions:
 - The names of two releases differ in the package and often in one folder that holds everything, so both are left out when the package itself is named.
 - The names of packages count for "named after a processor" as those of folders do, except for `_v2`, `_v3` and `_v4`: `app_v2.zip` is the second version of something.
 - Kinds that cannot be read are listed as "not checked" and not passed over, also in a folder. An empty `.whl` in a package is passed over, because SciPy has one.
-- A package may unpack 2 GB and 50 times its size, and each name in it counts as 10 KB. All packages in packages together may take 2 GB of memory at a time.
+- A package may unpack 2 GB and 50 times its size, and each name in it counts as 10 KB. What packages take in memory may be 2 GB at a time. In a folder one package is opened after the other, and each one goes when its last program has been checked.
 
 How it was tried:
 
 | What | Against | Result |
 |---|---|---|
-| 407 packages of NuGet, PyPI, npm, Open VSX, Chocolatey, the PowerShell Gallery, RubyGems, crates.io and Maven Central, with 4,630 Windows files | the same packages unpacked with 7-Zip and tar, by the code of 1.0.0 | The same reports line by line, apart from the lines for kinds that are not read |
-| Names, sizes and content of all 169,000 files in these and 667 more packages | the modules `zipfile` and `tarfile` of Python | The same |
+| 1,070 packages of NuGet, PyPI, npm, Open VSX, Chocolatey, the PowerShell Gallery, RubyGems, crates.io and Maven Central, with 6,260 Windows files | the same packages unpacked with 7-Zip and tar, by the code of 1.0.0 | The same reports line by line, apart from the lines for kinds that are not read |
+| Names, sizes and content of all 169,000 files in these packages | the modules `zipfile` and `tarfile` of Python | The same |
 | 460,000 streams made by zlib with all its settings, 136,000 of them damaged | zlib | The same bytes, the same end, and the same ones refused |
 | 35,000 damaged packages under the sanitizers | | A read of 0 bytes into a null pointer, fixed. No crash, half a second at most |
 | Small packages with far more in them: 5,000 programs of 1.4 GB in 1.6 MB, a million names in 0.5 MB, packages in packages of 8 KB with 100 million files | | 7 seconds and 1.5 GB of memory at most, and "not checked" |
 | 20,000 times the same program in 1.2 MB | | 28 seconds. Files that are slow by themselves take their time for each copy, and there is no limit on that. |
 | The Windows program with the packages of `tests/packages.cpp` and three real ones | Wine, against Linux | The same reports |
-| "Does it leave a project as it is?" with packages in the project, complete and stopped in the middle | Linux | Nothing has changed, no file was opened for writing, no program was started |
+| A `.zip` that PowerShell made and a `.tar.gz` from the `tar` of Windows | the files in them, in the Windows job | The same reports |
+| "Does it leave a project as it is?" with packages in the project, complete and stopped in the middle | Linux and Windows | Nothing has changed, no file was opened for writing, no program was started |
 
-Findings on the way, all in code that no release has: `.tar` files with links that have a size, with long lists of holes, with sizes in front of the head or with checksums of old programs were "damaged", a `.zip` with something between its list and its end was as well, packages stayed in memory until the end of the run, and a name that is not UTF-8 would have stopped the Windows program. `tests/packages.cpp` has all of these but the one about memory.
+Findings on the way, all in code that no release has: `.tar` files with links that have a size, with long lists of holes, with sizes in front of the head or with checksums of old programs were "damaged", a `.zip` with something between its list and its end was as well, all packages of a folder were in memory at once, so some of the last ones were "too large", a package without programs could take the place of the file in front of it in the list, and a name that is not UTF-8 would have stopped the Windows program. `tests/packages.cpp` has all of these but the one about memory, and the program ran under the thread sanitizer with six threads.
 
 Not tried: packages of more than 4 GB, only small ones in the form for those; `.zip` files in several parts.
 
