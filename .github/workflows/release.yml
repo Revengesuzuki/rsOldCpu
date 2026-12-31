@@ -61,3 +61,25 @@ jobs:
           old: bad
       - if: steps.bad.outcome != 'failure'
         run: exit 1
+      # the commands of the README, with the program that the action has downloaded
+      - shell: bash
+        run: |
+          exe=$(ls "$RUNNER_TEMP"/rsoldcpu-*/rsoldcpu.exe)
+          expect() {
+            code=$1; shift
+            got=0; "$exe" "$@" || got=$?
+            [ "$got" = "$code" ] || { echo "exit code $got instead of $code: $*"; exit 1; }
+          }
+          mkdir release previous-release
+          cp good/empty.exe app.exe
+          cp bad/silent.exe plugin.dll
+          cp plugin.dll release/
+          cp plugin.dll previous-release/
+          expect 0 cpus
+          expect 0 --help
+          expect 0 check app.exe --cpu nehalem
+          expect 1 check app.exe plugin.dll --cpu nehalem
+          expect 1 check release/ --cpu x86-64-v2
+          expect 0 check release/ --cpu x86-64-v2 --old previous-release/
+          expect 0 check plugin.dll --cpu haswell --all
+          expect 2 check nothing.exe
