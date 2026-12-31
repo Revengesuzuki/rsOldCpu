@@ -52,6 +52,8 @@ const char *resultName(Result r);
 string printable(string name);
 // X86: also check 32-bit files, whose rules missed the accuracy target
 // FOLDER: where else to look for .pdb files
+FileReport checkFile(const Place &place, const string &name, IsaSet has, bool x86 = false,
+                     const std::filesystem::path &folder = {});
 FileReport checkFile(const std::filesystem::path &path, const string &name, IsaSet has, bool x86 = false,
                      const std::filesystem::path &folder = {});
 bool namedAfterCpu(const string &path);

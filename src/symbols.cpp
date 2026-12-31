@@ -19,6 +19,11 @@ static string textAt(const vector<u8> &from, u64 at, u64 end = ~u64(0)) {
     return s;
 }
 
+static u64 sizeOf(std::istream &in) {
+    const auto end = in.seekg(0, std::ios::end) ? std::streamoff(in.tellg()) : -1;
+    return end > 0 ? (u64)end : 0;
+}
+
 static string lastPart(const string &path) {
     const size_t at = path.find_last_of("/\\");
     return at == string::npos ? path : path.substr(at + 1);
@@ -53,19 +58,19 @@ template <class T> static void order(vector<T> &all) {
     std::stable_sort(all.begin(), all.end(), [](auto &x, auto &y) { return x.at < y.at; });
 }
 
-void Symbols::load(const Image &image, const fs::path &path, const fs::path &folder) {
+void Symbols::load(const Image &image, const Place &place, const fs::path &folder) {
     for (auto &x : image.s)
         sections.push_back(x.va);
-    if (pdbOf(image, path, folder))
+    if (pdbOf(image, place, folder))
         return;
     starts.clear();
     pieces.clear();
     modules.clear();
-    if (coff(image, path))
+    if (coff(image, place))
         fault.clear();
 }
 
-bool Symbols::pdbOf(const Image &image, const fs::path &path, const fs::path &folder) {
+bool Symbols::pdbOf(const Image &image, const Place &place, const fs::path &folder) {
     // the debug directory names the .pdb file and the build it belongs to
     for (u32 k = 0; k < 32 && k < image.dir[6][1] / 28; k++) {
         const u32 entry = image.dir[6][0] + 28 * k;
@@ -83,15 +88,13 @@ bool Symbols::pdbOf(const Image &image, const fs::path &path, const fs::path &fo
             wanted.clear();
             continue;
         }
-        const fs::path name(std::u8string(wanted.begin(), wanted.end()));
-        vector<fs::path> places{path.parent_path() / name};
-        if (!folder.empty())
-            places.push_back(folder / name);
-        for (auto &place : places) {
-            std::error_code e;
-            if (!fs::is_regular_file(place, e))
-                continue;
-            const char *problem = pdb(image, place, id + 4, age);
+        vector<Place> places;
+        if (Place next; place.sibling(wanted, next))
+            places.push_back(std::move(next));
+        if (Place other; !folder.empty() && Place(folder / "any").sibling(wanted, other))
+            places.push_back(std::move(other));
+        for (auto &p : places) {
+            const char *problem = pdb(p, id + 4, age);
             fault = problem ? problem : "";
             if (!problem)
                 return true;
@@ -103,12 +106,14 @@ bool Symbols::pdbOf(const Image &image, const fs::path &path, const fs::path &fo
 
 // The table of symbols that the linkers of MinGW leave in a program: one entry of 18 bytes for each, and long
 // names behind them
-bool Symbols::coff(const Image &image, const fs::path &path) {
+bool Symbols::coff(const Image &image, const Place &place) {
     if (!image.symbols)
         return false;
-    std::ifstream file(path, std::ios::binary | std::ios::ate);
-    const u64 end = file ? (u64)std::max<std::streamoff>(0, file.tellg()) : 0,
-              names_ = image.symbolTable + u64(image.symbols) * 18;
+    const auto opened = place.open();
+    if (!opened)
+        return false;
+    std::istream &file = *opened;
+    const u64 end = sizeOf(file), names_ = image.symbolTable + u64(image.symbols) * 18;
     u32 bytes = 0;
     if (names_ + 4 > end || !file.seekg((std::streamoff)names_) || !file.read((char *)&bytes, 4) ||
         bytes < 4 || names_ + bytes > end || u64(image.symbols) * 18 + bytes > 1000000000)
@@ -189,9 +194,9 @@ bool Symbols::stream(u32 number, u32 from, u32 bytes, vector<u8> &out) const {
     for (u64 done = 0; done < bytes;) {
         const u64 at = from + done, part = std::min<u64>(bytes - done, block - at % block);
         const u64 place = u64(blocks[first[number] + at / block]) * block + at % block;
-        in.clear();
-        if (place + part > length || !in.seekg((std::streamoff)place) ||
-            !in.read((char *)&out[done], (std::streamsize)part))
+        in->clear();
+        if (place + part > length || !in->seekg((std::streamoff)place) ||
+            !in->read((char *)&out[done], (std::streamsize)part))
             return false;
         done += part;
     }
@@ -206,20 +211,22 @@ bool Symbols::address(u32 section, u32 offset, u32 &rva) const {
 }
 
 // What is wrong with it, or null
-const char *Symbols::pdb(const Image &, const fs::path &path, const u8 *id, u32 age) {
+const char *Symbols::pdb(const Place &place, const u8 *id, u32 age) {
     static const char *const damaged = "is damaged";
     starts.clear();
     pieces.clear();
     modules.clear();
-    in = std::ifstream(path, std::ios::binary | std::ios::ate);
-    if (!in || in.tellg() < 0)
+    in = place.open();
+    if (!in)
         return "cannot be read";
-    length = (u64)in.tellg();
+    length = sizeOf(*in);
+    if (place.package && length > 600000000) // it would have to be unpacked into memory
+        return "is too large for reading it inside of a package";
     static const char sign[] = "Microsoft C/C++ MSF 7.00\r\n\x1a"
                                "DS\0\0";
     vector<u8> head(56);
-    if (length < head.size() || !in.seekg(0) || !in.read((char *)head.data(), (std::streamsize)head.size()) ||
-        memcmp(head.data(), sign, 32))
+    if (length < head.size() || !in->seekg(0) ||
+        !in->read((char *)head.data(), (std::streamsize)head.size()) || memcmp(head.data(), sign, 32))
         return "is in a form that is not read";
     u32 bytes = 0, map = 0;
     take(head, 32, block);
@@ -233,8 +240,8 @@ const char *Symbols::pdb(const Image &, const fs::path &path, const u8 *id, u32 
     // the directory is a stream as well, and its blocks are listed at MAP
     const u32 count = (bytes + block - 1) / block;
     blocks.assign(count, 0);
-    if (!in.seekg((std::streamoff)(u64(map) * block)) ||
-        !in.read((char *)blocks.data(), (std::streamsize)count * 4))
+    if (!in->seekg((std::streamoff)(u64(map) * block)) ||
+        !in->read((char *)blocks.data(), (std::streamsize)count * 4))
         return damaged;
     sizes = {bytes};
     first = {0};

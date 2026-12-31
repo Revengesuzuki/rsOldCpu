@@ -76,8 +76,9 @@ static void out(const char *format, ...) {
 }
 
 struct Input {
-    fs::path path;
+    Place place;
     string name;
+    string fault; // of a package that cannot be opened
 };
 
 static string utf8(const fs::path &p) {
@@ -97,14 +98,16 @@ static bool program(const fs::path &p) {
 
 // Extensions of Ruby are Windows programs that end in .so, those of OCaml end in .cmxs, and there are more.
 // Such a file counts when it has the two signatures of a program.
-static bool startsAsProgram(const fs::path &p) {
-    std::ifstream in(p, std::ios::binary);
+static bool startsAsProgram(const Place &p) {
+    const auto in = p.open();
     char dos[64]{}, sign[4]{};
-    if (!in.read(dos, sizeof dos) || dos[0] != 'M' || dos[1] != 'Z')
+    if (!in || !in->read(dos, sizeof dos) || dos[0] != 'M' || dos[1] != 'Z')
         return false;
     uint32_t at = 0;
     memcpy(&at, dos + 0x3c, 4);
-    return in.seekg(at) && in.read(sign, sizeof sign) && !memcmp(sign, "PE\0\0", 4);
+    // in a package everything up to that place has to be unpacked
+    return (!p.package || at < 1 << 20) && in->seekg(at) && in->read(sign, sizeof sign) &&
+           !memcmp(sign, "PE\0\0", 4);
 }
 
 // Files in a folder. A link that leads nowhere counts, because that file cannot be read, and so does a link
@@ -118,20 +121,76 @@ static bool wanted(const fs::directory_entry &d) {
     return d.is_regular_file(e) && startsAsProgram(d.path());
 }
 
+// The programs in a package, with NAME in front of theirs, and those in packages in it
+static void unpack(Bytes bytes, const string &name, int depth, vector<Input> &out) {
+    const auto package = std::make_shared<const Package>(std::move(bytes));
+    if (!package->fault.empty()) {
+        out.push_back({{}, name, package->fault});
+        return;
+    }
+    const string front = name.empty() ? "" : name + "/";
+    for (size_t k = 0; k < package->files.size(); k++) {
+        const Packed &f = package->files[k];
+        Place p;
+        p.package = package;
+        p.file = k;
+        if (Package::named(f.name) && depth < 3) {
+            constexpr u64 most = 1500000000;
+            string why, all;
+            const auto in = f.size <= most ? package->open(f, why) : nullptr;
+            if (in) {
+                all.resize((size_t)f.size);
+                if (!in->read(all.data(), (std::streamsize)all.size()))
+                    why = "damaged, it cannot be unpacked";
+            } else if (why.empty())
+                why = "too large to unpack, unpack it first";
+            if (why.empty())
+                unpack(Bytes(std::move(all)), front + f.name, depth + 1, out);
+            else
+                out.push_back({{}, front + f.name, why});
+        } else if (program(fs::path(std::u8string(f.name.begin(), f.name.end()))) || startsAsProgram(p))
+            out.push_back({std::move(p), front + f.name, ""});
+    }
+}
+
+// The folder that all of them are in, such as "app-1.2/", or nothing. The previous release has another one.
+static string commonFolder(const vector<Input> &all) {
+    string front = all.empty() ? "" : all[0].name.substr(0, all[0].name.find('/') + 1);
+    for (auto &x : all)
+        if (x.name.compare(0, front.size(), front))
+            return "";
+    return front;
+}
+
 static bool collect(const string &arg, vector<Input> &out) {
     std::error_code e;
     fs::path p(std::u8string(arg.begin(), arg.end()));
     if (fs::is_regular_file(p, e)) {
-        out.push_back({p, utf8(p.filename())});
+        if (!Package::named(arg)) {
+            out.push_back({p, utf8(p.filename()), ""});
+            return true;
+        }
+        vector<Input> found;
+        unpack(Bytes(p), "", 0, found);
+        const string front = commonFolder(found);
+        for (auto &x : found) {
+            x.name = x.name.empty() ? utf8(p.filename()) : x.name.substr(front.size());
+            x.place.path = p;
+        }
+        out.insert(out.end(), found.begin(), found.end());
         return true;
     }
     if (!fs::is_directory(p, e))
         return false;
     vector<Input> found;
     fs::recursive_directory_iterator it(p, e), end;
-    for (; !e && it != end; it.increment(e))
-        if (wanted(*it))
-            found.push_back({it->path(), utf8(it->path().lexically_relative(p))});
+    for (; !e && it != end; it.increment(e)) {
+        const string name = utf8(it->path().lexically_relative(p));
+        if (std::error_code no; Package::named(name) && it->is_regular_file(no))
+            unpack(Bytes(it->path()), name, 0, found);
+        else if (wanted(*it))
+            found.push_back({it->path(), name, ""});
+    }
     std::sort(found.begin(), found.end(), [](auto &x, auto &y) { return x.name < y.name; });
     out.insert(out.end(), found.begin(), found.end());
     return !e;
@@ -146,7 +205,14 @@ static vector<FileReport> checkAll(const vector<Input> &in, IsaSet has, unsigned
         pool.emplace_back([&] {
             for (size_t i; (i = next++) < in.size();)
                 try {
-                    out[i] = checkFile(in[i].path, in[i].name, has, x86, symbols);
+                    if (in[i].fault.empty())
+                        out[i] = checkFile(in[i].place, in[i].name, has, x86, symbols);
+                    else {
+                        out[i].name = in[i].name;
+                        out[i].why = in[i].fault;
+                        if (in[i].fault.rfind("damaged", 0))
+                            out[i].verdict = Verdict::NotChecked;
+                    }
                 } catch (const std::bad_alloc &) {
                     out[i] = {};
                     out[i].name = in[i].name;
@@ -380,7 +446,7 @@ static int run(vector<string> args) {
         if (!old.empty() && !o)
             o = &none;
         if (times[r.name] > 1)
-            r.name = utf8(files[k].path);
+            r.name = utf8(files[k].place.path) + (files[k].place.package ? "/" + r.name : "");
         print(r, o, all);
         count[r.verdict]++;
         lost |= r.verdict == Verdict::Broken;

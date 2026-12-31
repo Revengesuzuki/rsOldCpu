@@ -1,9 +1,7 @@
 // Where a piece of code comes from: its name, the source line, the object file and the library. Read from the
 // debug information that belongs to a program, a .pdb file or the symbols that MinGW leaves in the program.
 #pragma once
-#include "pe.hpp"
-#include <filesystem>
-#include <fstream>
+#include "package.hpp"
 #include <map>
 
 struct Origin {
@@ -19,10 +17,10 @@ struct Origin {
 
 class Symbols {
   public:
-    // Looks for the debug information of IMAGE, which was read from PATH: the .pdb file that it names, in the
-    // same folder and in FOLDER, or else the symbols in the file itself. Only the name of the .pdb file
+    // Looks for the debug information of IMAGE, which was read from PLACE: the .pdb file that it names, in
+    // the same folder and in FOLDER, or else the symbols in the file itself. Only the name of the .pdb file
     // counts, never the folder in front of it, because that can lead to another computer.
-    void load(const Image &image, const std::filesystem::path &path, const std::filesystem::path &folder);
+    void load(const Image &image, const Place &place, const std::filesystem::path &folder);
     Origin at(u32 rva) const;
     // the name of the function that begins at RVA, or nothing
     string name(u32 rva) const;
@@ -59,7 +57,7 @@ class Symbols {
     mutable u64 spent = 0; // bytes of modules read so far
 
     // the .pdb file
-    mutable std::ifstream in;
+    std::unique_ptr<std::istream> in;
     u64 length = 0;
     u32 block = 0;
     vector<u32> sizes, first; // of the streams: bytes, and the place of the first block number in BLOCKS
@@ -67,9 +65,9 @@ class Symbols {
     vector<u32> sections; // their addresses
     vector<u8> names;     // names of source files
 
-    bool pdbOf(const Image &image, const std::filesystem::path &path, const std::filesystem::path &folder);
-    bool coff(const Image &image, const std::filesystem::path &path);
-    const char *pdb(const Image &image, const std::filesystem::path &path, const u8 *id, u32 age);
+    bool pdbOf(const Image &image, const Place &place, const std::filesystem::path &folder);
+    bool coff(const Image &image, const Place &place);
+    const char *pdb(const Place &place, const u8 *id, u32 age);
     bool stream(u32 number, u32 from, u32 bytes, vector<u8> &out) const;
     bool address(u32 section, u32 offset, u32 &rva) const;
     const Read &detail(u32 module) const;
