@@ -117,7 +117,9 @@ static string label(const Analysis &a, u32 rva) {
     auto it = a.indexOf.find(rva);
     if (it == a.indexOf.end())
         return hex(rva);
-    const string &n = a.functions[it->second].name;
+    string n = a.functions[it->second].name;
+    if ((n.empty() || n == "ord") && a.symbols)
+        n = a.symbols->name(rva);
     return hex(rva) + (n.empty() || n == "ord" ? "" : " " + printable(n)) +
            (a.initialisers.count(rva) ? " (initialiser)" : "");
 }
@@ -300,7 +302,27 @@ static int goLevel(const vector<u8> &f) {
     return level >= 2 && level <= 4 ? level : 0;
 }
 
-FileReport checkFile(const std::filesystem::path &path, const string &name, IsaSet has, bool x86) {
+// Which parts of the program brought the newer code
+static vector<Source> partsOf(const vector<Finding> &findings) {
+    std::map<string, Source> all;
+    for (auto &d : findings)
+        if (d.origin.known() && (d.result == Result::NoCheck || d.result == Result::Undecided)) {
+            Source &p = all[d.origin.part()];
+            p.name = d.origin.part();
+            p.isas |= d.isas;
+            (d.result == Result::NoCheck ? p.noCheck : p.undecided)++;
+        }
+    vector<Source> out;
+    for (auto &p : all)
+        out.push_back(std::move(p.second));
+    std::stable_sort(out.begin(), out.end(), [](auto &x, auto &y) {
+        return x.noCheck != y.noCheck ? x.noCheck > y.noCheck : x.undecided > y.undecided;
+    });
+    return out;
+}
+
+FileReport checkFile(const std::filesystem::path &path, const string &name, IsaSet has, bool x86,
+                     const std::filesystem::path &folder) {
     FileReport r;
     r.name = name;
     r.named = namedAfterCpu(name);
@@ -456,6 +478,12 @@ FileReport checkFile(const std::filesystem::path &path, const string &name, IsaS
         if (!best.empty())
             uses.push_back({&f, std::move(best)});
     }
+    Symbols symbols;
+    if (!uses.empty()) {
+        symbols.load(a.image, path, folder);
+        if (symbols.found())
+            a.symbols = &symbols;
+    }
     if (a.runtimePow)
         r.remarks.push_back(
             "pow() of the Microsoft runtime runs one AVX move without a check, only for a signalling NaN");
@@ -533,6 +561,13 @@ FileReport checkFile(const std::filesystem::path &path, const string &name, IsaS
         }
         if (d.at)
             d.text = disassemble(a, d.at);
+        if (a.symbols) {
+            d.origin = symbols.at(d.at ? d.at : d.rva);
+            for (string *s : {&d.origin.function, &d.origin.source, &d.origin.object, &d.origin.library})
+                *s = printable(*s);
+            if (d.name.empty())
+                d.name = printable(symbols.name(d.rva));
+        }
         if (d.result == Result::CheckFound) {
             for (size_t b = 0; b < f->blocks.size() && f->level != 1; b++)
                 for (auto &x : f->blocks[b].code)
@@ -560,6 +595,12 @@ FileReport checkFile(const std::filesystem::path &path, const string &name, IsaS
     std::stable_sort(r.findings.begin(), r.findings.end(),
                      [](auto &x, auto &y) { return x.result < y.result; });
 
+    r.parts = partsOf(r.findings);
+    if (!symbols.fault.empty())
+        r.remarks.push_back(printable(symbols.wanted) + " " + symbols.fault + ", so it gives no names");
+    else if ((loose || exported) && !symbols.found() && !symbols.wanted.empty())
+        r.remarks.push_back("with " + printable(symbols.wanted) +
+                            " next to it, the report names functions and the library they are from");
     if (!any)
         r.verdict = apx ? Verdict::Undecided : Verdict::Nothing;
     else if (r.noCheck)

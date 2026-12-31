@@ -367,6 +367,33 @@ bool Analysis::apxAt(u32 r) {
     return !x86() && image.rd(r, c) && (c == 0xd5 || (c == 0x62 && image.rd(r + 1, map) && (map & 7) == 4));
 }
 
+// Instructions that only appear where a table is read as code. No compiler for x64 writes them.
+static bool inTables(const Ins &x) {
+    switch (x.mn) {
+    case ZYDIS_MNEMONIC_ENTER:
+    case ZYDIS_MNEMONIC_CLI:
+    case ZYDIS_MNEMONIC_STI:
+    case ZYDIS_MNEMONIC_INSB:
+    case ZYDIS_MNEMONIC_INSD:
+    case ZYDIS_MNEMONIC_OUTSB:
+    case ZYDIS_MNEMONIC_OUTSD:
+    case ZYDIS_MNEMONIC_IN:
+    case ZYDIS_MNEMONIC_OUT:
+    case ZYDIS_MNEMONIC_HLT:
+    case ZYDIS_MNEMONIC_IRET:
+    case ZYDIS_MNEMONIC_IRETD:
+    case ZYDIS_MNEMONIC_XLAT:
+    case ZYDIS_MNEMONIC_CMC:
+    case ZYDIS_MNEMONIC_LOOP:
+    case ZYDIS_MNEMONIC_LOOPE:
+    case ZYDIS_MNEMONIC_LOOPNE:
+    case ZYDIS_MNEMONIC_JRCXZ:
+        return true;
+    default:
+        return false;
+    }
+}
+
 void Analysis::buildFunction(u32 a) {
     if (indexOf.count(a) || !image.exec(a))
         return;
@@ -399,7 +426,8 @@ void Analysis::buildFunction(u32 a) {
                 break;
             if (!decode(r, x)) {
                 badDecodes++;
-                apx += apxAt(r);
+                if (apxAt(r) && std::none_of(run.begin(), run.end(), inTables))
+                    apxPlaces.push_back(r);
                 break;
             }
             I[r] = x;
@@ -730,30 +758,7 @@ void Analysis::dropJunk() {
             // programs
             bool junk = false;
             for (auto &x : b.code)
-                switch (x.mn) {
-                case ZYDIS_MNEMONIC_ENTER:
-                case ZYDIS_MNEMONIC_CLI:
-                case ZYDIS_MNEMONIC_STI:
-                case ZYDIS_MNEMONIC_INSB:
-                case ZYDIS_MNEMONIC_INSD:
-                case ZYDIS_MNEMONIC_OUTSB:
-                case ZYDIS_MNEMONIC_OUTSD:
-                case ZYDIS_MNEMONIC_IN:
-                case ZYDIS_MNEMONIC_OUT:
-                case ZYDIS_MNEMONIC_HLT:
-                case ZYDIS_MNEMONIC_IRET:
-                case ZYDIS_MNEMONIC_IRETD:
-                case ZYDIS_MNEMONIC_XLAT:
-                case ZYDIS_MNEMONIC_CMC:
-                case ZYDIS_MNEMONIC_LOOP:
-                case ZYDIS_MNEMONIC_LOOPE:
-                case ZYDIS_MNEMONIC_LOOPNE:
-                case ZYDIS_MNEMONIC_JRCXZ:
-                    junk = true;
-                    break;
-                default:
-                    break;
-                }
+                junk |= inTables(x);
             if (x86())
                 for (auto &x : b.code)
                     junk |= neverCompiled(x);

@@ -1,6 +1,7 @@
 // Turns the analysis of one file into results for people and for exit codes
 #pragma once
 #include "analysis.hpp"
+#include "symbols.hpp"
 #include <filesystem>
 
 enum class Result { NoCheck, Undecided, CheckFound, NoCaller };
@@ -21,9 +22,16 @@ struct Finding {
     // undecided: branches on the path that may be the check, the nearest first, one for each function
     vector<Possible> maybe;
     bool searched = true; // for them; false when the file has too many
+    Origin origin;        // where the instruction comes from
 };
 
 enum class Verdict { Nothing, Alarm, Undecided, Checked, NoCaller, NotChecked, Broken };
+
+struct Source { // of a program: a library, or else an object file or a source file
+    string name;
+    IsaSet isas = 0;
+    int noCheck = 0, undecided = 0; // functions
+};
 
 struct FileReport {
     string name;
@@ -33,6 +41,7 @@ struct FileReport {
     IsaSet noCheck = 0, undecided = 0, notes = 0;
     vector<Finding> findings;
     vector<string> remarks;
+    vector<Source> parts; // that brought the code without a check or undecided, the worst first
     size_t functions = 0, unresolved = 0;
     bool x86 = false, table = false; // table: has an unwind table
     bool listed = false;             // DECODED is the share of the code in that table, else in the sections
@@ -42,5 +51,7 @@ struct FileReport {
 const char *resultName(Result r);
 string printable(string name);
 // X86: also check 32-bit files, whose rules missed the accuracy target
-FileReport checkFile(const std::filesystem::path &path, const string &name, IsaSet has, bool x86 = false);
+// FOLDER: where else to look for .pdb files
+FileReport checkFile(const std::filesystem::path &path, const string &name, IsaSet has, bool x86 = false,
+                     const std::filesystem::path &folder = {});
 bool namedAfterCpu(const string &path);

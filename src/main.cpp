@@ -30,6 +30,7 @@ static const char usage[] =
     "  --old PATH     previous release; only what it did not have counts as a problem\n"
     "  --all          also list functions behind a check and functions without a caller\n"
     "  --strict       files named after a processor or instruction set count as problems too\n"
+    "  --symbols PATH folder with the .pdb files, when they are not next to the programs\n"
     "  --x86          also check 32-bit files; about 1 in 7 alarms there is wrong\n"
     "  --jobs N       files checked at the same time (default: 2)\n"
     "\n"
@@ -136,7 +137,8 @@ static bool collect(const string &arg, vector<Input> &out) {
     return !e;
 }
 
-static vector<FileReport> checkAll(const vector<Input> &in, IsaSet has, unsigned jobs, bool x86) {
+static vector<FileReport> checkAll(const vector<Input> &in, IsaSet has, unsigned jobs, bool x86,
+                                   const fs::path &symbols) {
     vector<FileReport> out(in.size());
     std::atomic<size_t> next = 0;
     vector<std::thread> pool;
@@ -144,7 +146,7 @@ static vector<FileReport> checkAll(const vector<Input> &in, IsaSet has, unsigned
         pool.emplace_back([&] {
             for (size_t i; (i = next++) < in.size();)
                 try {
-                    out[i] = checkFile(in[i].path, in[i].name, has, x86);
+                    out[i] = checkFile(in[i].path, in[i].name, has, x86, symbols);
                 } catch (const std::bad_alloc &) {
                     out[i] = {};
                     out[i].name = in[i].name;
@@ -199,6 +201,13 @@ static void print(FileReport &r, const FileReport *old, bool all) {
             out("      %s\n", d.why.c_str());
         if (d.at)
             out("      first at %x: %s\n", d.at, d.text.c_str());
+        if (d.origin.known()) {
+            const Origin &o = d.origin;
+            string from = o.library.empty() ? o.object : o.library + "(" + o.object + ")";
+            if (!o.source.empty())
+                from += (from.empty() ? "" : ", ") + o.source + (o.line ? ":" + std::to_string(o.line) : "");
+            out("      from %s\n", from.c_str());
+        }
         if (d.path.size() > 1) {
             out("      path:");
             for (size_t k = 0; k < d.path.size(); k++)
@@ -225,6 +234,19 @@ static void print(FileReport &r, const FileReport *old, bool all) {
         puts(r.verdict == Verdict::Nothing ? "  nothing newer found" : "  undecided");
     else if (!all && (behind || unused))
         out("  %zu functions behind a check, %zu without a caller\n", behind, unused);
+    if (!r.parts.empty()) {
+        out("  comes from:\n");
+        for (size_t k = 0; k < r.parts.size() && (all || k < 10); k++) {
+            const Source &p = r.parts[k];
+            out("      %-24s %s: ", p.name.c_str(), isaNames(p.isas).c_str());
+            if (p.noCheck)
+                out("%d without a check%s", p.noCheck, p.undecided ? ", " : "\n");
+            if (p.undecided)
+                out("%d undecided\n", p.undecided);
+        }
+        if (!all && r.parts.size() > 10)
+            out("      ... and %d more, see --all\n", int(r.parts.size() - 10));
+    }
     for (auto &m : r.remarks)
         out("  note: %s\n", m.c_str());
     if (r.named && (r.noCheck || r.undecided))
@@ -271,7 +293,7 @@ static int run(vector<string> args) {
     if (args[0] != "check")
         return fail("unknown command '" + args[0] + "', see rsoldcpu --help");
     vector<string> paths;
-    string cpu = "windows10", old;
+    string cpu = "windows10", old, symbols;
     bool all = false, strict = false, x86 = false;
     unsigned jobs = 2;
     for (size_t k = 1; k < args.size(); k++) {
@@ -293,11 +315,11 @@ static int run(vector<string> args) {
             strict = true;
         else if (a == "--x86")
             x86 = true;
-        else if (a == "--cpu" || a == "--old") {
-            if (!value(a == "--cpu" ? cpu : old))
+        else if (a == "--cpu" || a == "--old" || a == "--symbols") {
+            string &to = a == "--cpu" ? cpu : a == "--old" ? old : symbols;
+            // an unset variable in a script must not turn the comparison off
+            if (!value(to) || (to.empty() && a != "--cpu"))
                 return fail(a + " needs a value");
-            if (a == "--old" && old.empty()) // an unset variable in a script must not turn the comparison off
-                return fail("--old needs a value");
         } else if (a == "--jobs") {
             if (!value(n) || n.empty() || n.size() > 2 || n.find_first_not_of("0123456789") != string::npos ||
                 (jobs = (unsigned)strtoul(n.c_str(), nullptr, 10)) == 0 || jobs > 64)
@@ -318,10 +340,13 @@ static int run(vector<string> args) {
             return fail("cannot read '" + p + "'");
     if (!old.empty() && !collect(old, before))
         return fail("cannot read '" + old + "'");
+    const fs::path folder(std::u8string(symbols.begin(), symbols.end()));
+    if (std::error_code e; !symbols.empty() && !fs::is_directory(folder, e))
+        return fail("no folder '" + symbols + "'");
     if (files.empty())
         return fail("no Windows programs in there");
 
-    auto now = checkAll(files, c->has, jobs, x86), then = checkAll(before, c->has, jobs, x86);
+    auto now = checkAll(files, c->has, jobs, x86, folder), then = checkAll(before, c->has, jobs, x86, {});
     // one file against one file may have been renamed
     bool pair = files.size() == 1 && before.size() == 1;
     std::map<Verdict, int> count;

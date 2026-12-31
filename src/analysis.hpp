@@ -103,7 +103,8 @@ struct State {
 
 struct Analysis {
     Image image;
-    IsaSet allow = 0; // sets the oldest processor has
+    const class Symbols *symbols = nullptr; // names for the report, the analysis does not look at them
+    IsaSet allow = 0;                       // sets the oldest processor has
     vector<Fn> functions;
     std::map<u32, int> indexOf; // function start to index
     std::map<u32, string> imports_, exports_;
@@ -115,6 +116,7 @@ struct Analysis {
     bool runtimePow = false;     // has pow() of the Microsoft runtime
     u64 badDecodes = 0, instructions = 0;
     u64 apx = 0; // places among badDecodes that start like the instructions of APX, which Zydis does not know
+    vector<u32> apxPlaces;
     bool tangled = false; // functions overlap so much that the analysis gave up
 
     struct GaveUp {}; // thrown when a file needs far more work than any real one

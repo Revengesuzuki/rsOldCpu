@@ -136,6 +136,17 @@ void Analysis::run() {
         fillGaps();
     if (tangled)
         return;
+    // a jump table that is read past its end can lead into the middle of an instruction
+    std::sort(apxPlaces.begin(), apxPlaces.end());
+    vector<bool> inside(apxPlaces.size());
+    if (!apxPlaces.empty())
+        for (auto &f : functions)
+            for (auto &b : f.blocks)
+                for (auto &x : b.code)
+                    for (auto p = std::upper_bound(apxPlaces.begin(), apxPlaces.end(), x.rva);
+                         p != apxPlaces.end() && *p < x.rva + x.len; ++p)
+                        inside[p - apxPlaces.begin()] = true;
+    apx = std::count(inside.begin(), inside.end(), false);
     cutDeadCalls();
     dropJunk();
     noteRuntimePow();
