@@ -51,15 +51,16 @@ struct Blk {
     u32 a = 0;
     vector<Ins> code;
     vector<int> next, prev;
-    bool ends = false;  // ends in a call that never comes back
-    bool guard = false; // some answer to the CPU tests keeps it from running
-    bool test = false;  // ends in a branch on CPU information
-    bool soft = false;  // behind a branch that might be a feature test
-    bool maybe = false; // ends in a branch that might be a feature test
+    bool ends = false;   // ends in a call that never comes back
+    bool guard = false;  // some answer to the CPU tests keeps it from running
+    bool test = false;   // ends in a branch on CPU information
+    bool soft = false;   // behind a branch that might be a feature test
+    bool maybe = false;  // ends in a branch that might be a feature test
+    bool likely = false; // the same without a look at TEST
 };
 
 struct Fn {
-    u32 a, b;
+    u32 a = 0, b = 0; // start and end
     vector<Blk> blocks;
     bool cpuid = false, cpuidTest = false;
     bool tests = false; // has a branch on CPU information
@@ -120,10 +121,13 @@ struct Analysis {
     void run();       // set image and allow first
     bool stopsPolitely();
     bool inPdata(u32 r);
+    static int entry(const Fn &f); // the block where it starts
     bool newer(const Fn &f) const { return f.isas & ~allow; }
     // Blocks visited to name the branches in the report. A video encoder needs 170 million, most files less
     // than one million. When it gets too much, the report names no more of them.
     mutable u64 searched = 0;
+    // Memory for all paths in the report. After a limit they are cut short.
+    mutable u64 pathBytes = 0;
     bool searchedEnough() const { return searched > 600000000 + 10 * u64(image.f.size()); }
 
   private:
@@ -153,7 +157,11 @@ struct Analysis {
     std::map<u32, int> nodeLevel;
     vector<vector<std::pair<bool, u32>>> queue = vector<vector<std::pair<bool, u32>>>(5);
     bool asksOther = false, changed = false, again = false, alias = false;
-    u32 farthest = 0; // end of the code read so far
+    u32 farthest = 0;   // end of the code read so far
+    size_t passed = 0;  // sections in front of it, when they are in order
+    u64 passedCode = 0; // bytes of code in those
+    // x86: the end of the code that was read in front of GAP, the place that fillGaps() looks at
+    u32 gap = 0, readTo = 0;
     struct Callee { // what a direct call goes to, kept because the same functions are called again and again
         string import;
         bool feature, exported,
@@ -208,7 +216,6 @@ struct Analysis {
     bool zeroSwitch(Blk &b);
     bool isCpuGlobal(i64 a);
     bool unsetWord(i64 a);
-    int entry(Fn &f);
     void track(Fn &f, bool record);
     bool pure(Fn &f);
     u32 clobbered(Fn &f);

@@ -408,6 +408,8 @@ void Analysis::buildFunction(u32 a) {
                 if (covered.size() < r + x.len)
                     covered.resize(r + x.len + covered.size() / 2);
                 std::fill_n(covered.begin() + r, x.len, true);
+                if (r < gap)
+                    readTo = std::max(readTo, std::min(r + x.len, gap));
                 if (x.ref && !x.table && image.exec(x.ref) && !labels.count(x.ref))
                     later.insert(x.ref);
             }
@@ -779,7 +781,7 @@ void Analysis::dropJunk() {
 // the conditional jump that leaves the function is itself the possible test
 bool Analysis::leaves(Fn &f, const std::pair<int, u32> &c) {
     auto &b = f.blocks[c.first];
-    return b.code.back().op == Op::Jcc && b.code.back().tgt == c.second && maybeFeatureTest(b);
+    return b.code.back().op == Op::Jcc && b.code.back().tgt == c.second && b.likely;
 }
 
 // x86: how many bytes of arguments a call takes off the stack. For functions of other modules and calls

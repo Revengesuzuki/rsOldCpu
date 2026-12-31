@@ -100,6 +100,13 @@ bool Image::packed() const {
     return false;
 }
 
+bool Image::repeated() const {
+    u64 all = 0;
+    for (auto &x : s)
+        all += x.rsz;
+    return all > 2 * u64(f.size()) + 16000000;
+}
+
 bool Image::debugOnly() const {
     auto start = sec(ep); // some libraries have no start-up code
     return (!ep || (start && start->x)) && !at(dir[1][0], 1) &&
@@ -169,7 +176,9 @@ const char *Image::hole() const {
         for (u64 q = r + 8; q + 2 <= r + bytes && !any; q += 2) {
             u16 t = 0;
             u64 v = 1;
-            if (rd(u32(q), t) && t >> 12 == (step == 4 ? 3 : 10) && pointer(page + (t & 0xfff), v))
+            if (!rd(u32(q), t))
+                break;
+            if (t >> 12 == (step == 4 ? 3 : 10) && pointer(page + (t & 0xfff), v))
                 places++, any = v != 0;
         }
         if (places >= 8 && !any && (step == 8 || exec(page)))
@@ -271,6 +280,9 @@ bool Image::load(vector<u8> bytes) {
     }
     if (cut)
         return broken(missing);
+    // sec() has to try one after the other
+    if (!ordered && s.size() > 1000)
+        return broken("its headers contradict each other");
     if (!x86 && !x64) {
         kind = machine == 0x14c ? Kind::X86 : machine == 0xaa64 ? Kind::Arm64 : Kind::Other;
         return false;

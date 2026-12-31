@@ -153,10 +153,8 @@ static int nearest(const Analysis &a, const Fn &f, int target, bool Blk::*kind) 
     a.searched += f.blocks.size() / 64;
     if (a.searchedEnough())
         return -1;
-    int entry = 0, near = -1, tries = 0;
-    for (size_t b = 0; b < f.blocks.size(); b++)
-        if (f.blocks[b].a == f.a)
-            entry = (int)b;
+    int near = -1, tries = 0;
+    const int entry = Analysis::entry(f);
     vector<char> seen(f.blocks.size());
     vector<int> back{target};
     seen[target] = 1;
@@ -186,17 +184,19 @@ static u32 checkBefore(const Analysis &a, const Fn &f, int target) {
     return t < 0 ? 0 : f.blocks[t].code.back().rva;
 }
 
+constexpr size_t longest = 200; // steps of a path; among the files from packages none has more than 70
+
 // Who calls it, up to start-up or the first caller nobody calls. With CHECK, stop at the branch that guards
 // it.
 static vector<string> callPath(const Analysis &a, const Fn &f, bool plain, u32 *check) {
-    constexpr size_t longest = 200; // among the files from packages none has more than 70
+    constexpr u64 most = 200000000;
     vector<string> path{label(a, f.a)};
     std::set<u32> seen{f.a};
     for (const Fn *g = &f;;) {
         u32 up = plain ? g->plainFrom : g->from;
         if (!up)
             break;
-        if (path.size() >= longest) {
+        if (path.size() >= longest || a.pathBytes > most) {
             path.push_back("...");
             break;
         }
@@ -213,17 +213,21 @@ static vector<string> callPath(const Analysis &a, const Fn &f, bool plain, u32 *
         g = &a.functions[a.indexOf.at(up)];
         path.push_back(label(a, up));
         if (check && g->level != 1) {
+            a.searched += g->calls.size() + g->ptrs.size();
             const u32 below = a.indexOf.count(from) ? from : 0;
             for (auto *uses : {&g->calls, &g->ptrs})
-                for (auto &[block, target] : *uses)
-                    if (target == below && block >= 0 && g->blocks[block].guard && !*check)
+                for (size_t k = 0; k < uses->size() && !a.searchedEnough(); k++)
+                    if (auto [block, target] = (*uses)[k];
+                        target == below && block >= 0 && g->blocks[block].guard && !*check)
                         *check = checkBefore(a, *g, block);
-            for (auto &b : g->blocks)
-                if (b.test && !*check)
-                    *check = b.code.back().rva;
+            for (size_t b = 0; b < g->blocks.size() && !*check && !a.searchedEnough(); b++, a.searched++)
+                if (g->blocks[b].test)
+                    *check = g->blocks[b].code.back().rva;
             break;
         }
     }
+    for (auto &p : path)
+        a.pathBytes += sizeof p + p.size();
     std::reverse(path.begin(), path.end());
     return path;
 }
@@ -267,9 +271,10 @@ static void possibleChecks(const Analysis &a, const Fn &f, Finding &d) {
                 if (int t = testBefore(a, f, (int)b); t >= 0)
                     d.maybe.push_back(possible(a, f, t));
     std::set<u32> seen{f.a};
-    for (u32 to = f.a, up = f.from;
-         d.maybe.size() < limit && up && !a.searchedEnough() && seen.insert(up).second;) {
+    for (u32 to = f.a, up = f.from; d.maybe.size() < limit && up && seen.size() < longest &&
+                                    !a.searchedEnough() && seen.insert(up).second;) {
         u32 next = 0;
+        a.searched += 100;
         if (auto it = a.indexOf.find(up); it != a.indexOf.end()) {
             auto &g = a.functions[it->second];
             if (int t = testBeforeUse(a, g, to); t >= 0)
@@ -318,6 +323,11 @@ FileReport checkFile(const std::filesystem::path &path, const string &name, IsaS
     if (a.image.kind != Image::Kind::Broken && u64(a.image.dir[4][0]) + a.image.dir[4][1] > size &&
         size != Image::contentEnd(a.image.f) && !endsInSymbols(path, a.image, size)) {
         r.why = "damaged, a part of the file is missing";
+        return r;
+    }
+    if (loaded && a.image.repeated()) {
+        r.verdict = Verdict::NotChecked;
+        r.why = "its sections show the same bytes again and again";
         return r;
     }
     // most .NET libraries say x86 in their header and run on every processor type

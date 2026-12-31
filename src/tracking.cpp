@@ -293,12 +293,10 @@ bool Analysis::unsetWord(i64 a) {
            !isCpuGlobal(a);
 }
 
-// entry block's start may have preds; blocks are in address order so find it
-int Analysis::entry(Fn &f) {
-    for (size_t k = 0; k < f.blocks.size(); k++)
-        if (f.blocks[k].a == f.a)
-            return k;
-    return 0;
+// blocks are in the order of their addresses, and some can lie in front of the start
+int Analysis::entry(const Fn &f) {
+    auto b = std::lower_bound(f.blocks.begin(), f.blocks.end(), f.a, [](auto &x, u32 a) { return x.a < a; });
+    return b != f.blocks.end() && b->a == f.a ? int(b - f.blocks.begin()) : 0;
 }
 
 // a predicate: feature branches only, no stores, reads nothing but CPU flags
@@ -536,6 +534,11 @@ void Walk::pass(u32 t, bool tail) {
     if (!t || A.callee(t).index < 0)
         return;
     u32 m = 0;
+    auto behind = [&](int i, i64 offset) { // CPU information there, behind argument I
+        A.spend(5);
+        if (A.argMemory[t].insert(i * 0x100000 + offset).second)
+            A.changed = true;
+    };
     for (int i = 0; i < 4; i++) {
         auto [v, c] = argument(i, tail);
         if (c & real & ~32)
@@ -545,19 +548,18 @@ void Walk::pass(u32 t, bool tail) {
         if (v.k == 1 && !A.image.exec(v.v)) {
             auto g = A.cpuGlobals.lower_bound(u32(v.v));
             for (; g != A.cpuGlobals.end() && *g < v.v + 128; ++g)
-                if (A.argMemory[t].insert(i * 0x100000 + (*g - v.v)).second)
-                    A.changed = true;
+                behind(i, *g - v.v);
         }
-        if (v.k == 2 && v.v < 0)
+        if (v.k == 2 && v.v < 0) {
+            A.spend(50);
             for (int z = 0; z < 128; z++)
-                if (auto q = stk.find(v.v + z);
-                    q != stk.end() && (q->second & real) && A.argMemory[t].insert(i * 0x100000 + z).second)
-                    A.changed = true;
+                if (auto q = stk.find(v.v + z); q != stk.end() && (q->second & real))
+                    behind(i, z);
+        }
         if (v.k == 3 && am != A.argMemory.end())
             for (auto z = am->second.lower_bound(v.v); z != am->second.end() && *z < v.v + 128; ++z)
-                if ((*z >> 20) == (v.v >> 20) && t != f.a && A.argMemory[t].size() < 64 &&
-                    A.argMemory[t].insert(i * 0x100000 + *z - v.v).second)
-                    A.changed = true;
+                if ((*z >> 20) == (v.v >> 20) && t != f.a && A.argMemory[t].size() < 64)
+                    behind(i, *z - v.v);
     }
     u32 live = A.liveArguments(A.functions[A.callee(t).index]);
     m &= A.x86() ? 14 | (live >> 1 & 1) : live;
@@ -645,6 +647,7 @@ void Walk::call(const Ins &x, bool ha, Val a) {
         feature = false;
     if (feature) {
         o = 1;
+        A.spend(50);
         if (nm[0] != 'I' && nm[0] != 'G')
             for (int i = 0; i < 4; i++)
                 if (Val v = argument(i).first; v.k == 1 || v.k == 2)

@@ -91,7 +91,7 @@ void Analysis::solve(Fn &f, vector<char> &tb, int en, vector<char> &out) {
         while (!st.empty() && !reached) {
             int b = st.back();
             st.pop_back();
-            spend(1 + pre[b].size() / 8);
+            spend(2 + pre[b].size() / 8); // far apart in memory
             for (int p : pre[b]) {
                 if (mark[p] == B)
                     continue;
@@ -199,22 +199,35 @@ void Analysis::fillGaps() {
             constants.push_back(a);
     std::sort(constants.begin(), constants.end());
     u32 known = 0; // everything before it is done
+    // Where the last search began and how far it came. The next one goes on there when no code was read
+    // since.
+    u32 begin = ~0u, reached = 0;
+    bool padding = true;
     for (u32 a : constants) {
         known = std::max(known, image.sec(a)->va);
+        gap = a;
+        readTo = std::min<u32>(a, covered.size());
+        while (readTo > known && !covered[readTo - 1])
+            readTo--;
         while (!tangled && !(a < covered.size() && covered[a])) {
             u32 p = std::min<u32>(a, covered.size());
-            while (p > known && !covered[p - 1])
-                p--;
+            if (p > known)
+                p = std::max(known, readTo);
+            if (p == begin)
+                p = reached;
+            else
+                begin = p, padding = true;
             // padding and jump tables between functions
-            for (u8 c = 0; p < a && image.rd(p, c);)
+            for (u8 c = 0; padding && p < a && image.rd(p, c);)
                 if (u64 v; relocs.count(p) && image.pointer(p, v) && image.exec(u32(v - image.base)))
                     p += 4;
                 else if (c == 0xcc || c == 0x90 || !c)
                     p++;
                 else
-                    break;
+                    padding = false;
             while (p < a && !looksLikeCode(p))
-                p = (p | 15) + 1;
+                p = (p | 15) + 1, padding = false;
+            reached = p;
             known = p + 1;
             if (p >= a)
                 break;
@@ -223,6 +236,7 @@ void Analysis::fillGaps() {
         }
         known = std::max(known, a);
     }
+    gap = 0;
 }
 
 // Without an unwind table nobody knows where a function ends, and each one may be read into the next.
@@ -236,10 +250,13 @@ bool Analysis::overlapping() {
     farthest = std::max(farthest, functions.back().b);
     if (instructions <= 1000000)
         return false;
-    u64 bytes = 0;
-    for (auto &z : image.s)
-        if (z.x && farthest > z.va)
-            bytes += std::min(farthest - z.va, z.rsz);
+    auto &s = image.s;
+    for (; image.ordered && passed < s.size() && s[passed].va + s[passed].rsz <= farthest; passed++)
+        passedCode += s[passed].x ? s[passed].rsz : 0;
+    u64 bytes = passedCode;
+    for (size_t k = passed; k < s.size() && (!image.ordered || farthest > s[k].va); k++)
+        if (s[k].x && farthest > s[k].va)
+            bytes += std::min(farthest - s[k].va, s[k].rsz);
     bytes = std::min<u64>(bytes, image.f.size());
     return instructions > 1000000 + (pdata.empty() ? bytes / 2 : bytes);
 }
@@ -749,7 +766,7 @@ void Analysis::findPlainPaths() {
     for (auto &f : functions) {
         vector<char> t, g;
         for (auto &b : f.blocks)
-            t.push_back(b.maybe = b.test || maybeFeatureTest(b));
+            t.push_back(b.maybe = (b.likely = maybeFeatureTest(b)) || b.test);
         if (!f.blocks.empty())
             solve(f, t, entry(f), g);
         for (size_t b = 0; b < f.blocks.size(); b++)

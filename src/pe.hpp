@@ -30,6 +30,7 @@ struct Image {
     enum class Kind { Broken, NotPe, X64, X86, Arm64, Arm64Ec, Other } kind = Kind::Broken;
     u32 step = 8;                // size of a pointer
     const char *fault = nullptr; // what is wrong with a broken file
+    bool ordered = true;         // no section begins before the end of the one in front of it
 
     // Reads the headers. False unless the file is an x64 or x86 program or library.
     bool load(vector<u8> bytes);
@@ -49,6 +50,8 @@ struct Image {
     bool readyToRun() const { return dir[14][0] && native; }
     // Packed, as by UPX or Petite: the program unpacks itself when it starts
     bool packed() const;
+    // Many sections show the same bytes of the file, so there is far more to read than the file has
+    bool repeated() const;
     // The other half of a program whose debug information was split off: no code in it
     bool debugOnly() const;
     // For a file that load() took: is something missing in it that a working one has? The fault, or null
@@ -72,5 +75,4 @@ struct Image {
   private:
     u32 flags = 0, native = 0; // from the .NET header
     mutable size_t last = 0;   // the section found last, usually the next one too
-    bool ordered = true;       // no section begins before the end of the one in front of it
 };
