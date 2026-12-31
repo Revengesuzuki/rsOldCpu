@@ -24,7 +24,21 @@ static vector<u8> pe(u16 machine, u16 magic) {
     return f;
 }
 
+// the end of a function came from whatever was in memory before
+static u32 endInUsedMemory() {
+    void *(*volatile fill)(void *, int, size_t) = memset;
+    void *(*volatile get)(size_t) = [](size_t n) { return operator new(n); };
+    void *place = get(sizeof(Fn));
+    fill(place, 0x55, sizeof(Fn));
+    Fn *f = new (place) Fn;
+    volatile u32 *end = &f->b;
+    const u32 is = *end;
+    delete f;
+    return is;
+}
+
 int main() {
+    CHECK(endInUsedMemory() == 0);
     // each processor has what its older relative had, except where a maker dropped something
     auto has = [](const char *n) { return findCpu(n)->has; };
     for (auto [older, newer] : {std::pair{"core2", "penryn"},

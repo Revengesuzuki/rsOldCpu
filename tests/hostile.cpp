@@ -1,5 +1,5 @@
-// Files made to keep the program busy: small, and with 0.1.7 each of them took minutes or gigabytes when it
-// was a little larger than here
+// Files made to keep the program busy: small, and with an older version each of them took minutes or
+// gigabytes when it was a little larger than here
 #include "report.hpp"
 #include <array>
 #include <chrono>
@@ -314,6 +314,207 @@ int main(int argc, char **argv) {
         put(c, {0xff, 0xe0});
         CHECK(check(program({{first, code, &c}}, {}, true), true).verdict == Verdict::Nothing);
         CHECK(seconds < 2);
+    }
+
+    { // 40 functions with 30,000 instructions, 200,000 with one, and 40,000 sections without content
+        const u32 large = 30000, count = 200000, sections = 40000;
+        Bytes c;
+        const Bytes empty(0x1000);
+        for (u32 k = 0; k < 40 * large; k++)
+            put(c, k % large == large - 1 ? std::initializer_list<int>{0xc3, 0xcc}
+                                          : std::initializer_list<int>{0x31, 0xc0});
+        const u32 small = first + (u32)c.size();
+        c.resize(c.size() + count, 0xc3);
+        const u32 table = first + page((u32)c.size());
+        Bytes e;
+        for (u32 v : {0u, 0u, 0u, 0u, 0u, count + 40, 0u, table + 40, table + 40, table + 40})
+            put(e, v);
+        for (u32 k = 0; k < 40; k++)
+            put(e, first + 2 * large * k);
+        for (u32 k = 0; k < count; k++)
+            put(e, small + k);
+        vector<Part> parts{{first, code, &c}, {table, constant, &e}};
+        const u32 behind = table + page((u32)e.size());
+        for (u32 k = 0; k < sections; k++)
+            parts.push_back({behind + 0x1000 * k, constant, &empty});
+        Bytes f = program(parts, {{0, table, 40}});
+        for (u32 k = 2; k < sections + 2; k++)
+            memset(&f[0x58 + 240 + 40 * k + 16], 0, 8); // size and place in the file
+        CHECK(check(f).verdict == Verdict::Nothing);
+        CHECK(seconds < 4);
+    }
+    { // 80,000 calls of a function in one block, and then a conditional jump there
+        const u32 count = 80000, target = first + 5 * count + 7;
+        Bytes c;
+        for (u32 k = 0; k <= count; k++) {
+            if (k < count)
+                put(c, {0xe8});
+            else
+                put(c, {0x0f, 0x84});
+            put(c, target - (first + (u32)c.size() + 4));
+        }
+        put(c, {0xc3});
+        put(c, avx);
+        put(c, {0xc3});
+        auto r = check(listed({{first, code, &c}}, {{first, target}, {target, target + 5}}));
+        CHECK(r.verdict == Verdict::Alarm && r.findings.size() == 1);
+        CHECK(seconds < 4);
+    }
+    { // 200,000 functions with AVX, all called behind the same check
+        const u32 count = 200000, target = first + 13 + 5 * count + 1;
+        Bytes c{0x31, 0xc0, 0x0f, 0xa2, 0xf6, 0xc1, 1, 0x0f, 0x84}; // CPUID; test cl, 1; jz out
+        put(c, 5 * count);
+        vector<std::pair<u32, u32>> all{{first, target}};
+        for (u32 k = 0; k < count; k++) {
+            put(c, {0xe8});
+            put(c, target + 5 * k - (first + (u32)c.size() + 4));
+            all.push_back({target + 5 * k, target + 5 * k + 5});
+        }
+        put(c, {0xc3});
+        for (u32 k = 0; k < count; k++) {
+            put(c, avx);
+            put(c, {0xc3});
+        }
+        auto r = check(listed({{first, code, &c}}, all));
+        CHECK(r.verdict == Verdict::Checked && r.findings.size() == count);
+        CHECK(seconds < 8);
+    }
+    { // CPU information goes from place to place on the stack, one step in each pass, and then come 20,000
+      // calls that get the address of 128 such bytes
+        const u32 count = 20000;
+        Bytes c{0x48, 0x81, 0xec, 0, 0, 0x10, 0, 0x0f, 0xa2, 0x89, 0x84, 0x24}; // mov [rsp + 0x1000], eax
+        put(c, 0x1000);
+        for (u32 k = 0; k < 128; k++) {
+            put(c, {0x88, 0x84, 0x24}); // mov [rsp + k], al
+            put(c, k);
+        }
+        put(c,
+            {0x48, 0x8d, 0x0c, 0x24, 0x48, 0x8d, 0x14, 0x24, 0x4c, 0x8d, 0x04, 0x24, 0x4c, 0x8d, 0x0c, 0x24});
+        for (u32 k = 200; k > 0; k--) {
+            put(c, {0x8b, 0x84, 0x24}); // mov eax, [place in front of it]
+            put(c, 0x1000 + 8 * (k - 1));
+            put(c, {0x89, 0x84, 0x24});
+            put(c, 0x1000 + 8 * k);
+        }
+        const u32 target = first + (u32)c.size() + 5 * count + 1;
+        for (u32 k = 0; k < count; k++) {
+            put(c, {0xe8});
+            put(c, target - (first + (u32)c.size() + 4));
+        }
+        put(c, {0xc3, 0xc3});
+        auto r = check(listed({{first, code, &c}}, {{first, target}, {target, target + 1}}));
+        CHECK(r.verdict == Verdict::NotChecked && r.why.find("CPU checks") != string::npos);
+    }
+    for (bool names : {true, false}) {
+        // Functions with AVX at the end of a long way of calls: 6,000 behind 200 exports with a name of 299
+        // letters, and 20,000 behind 10,000 other functions
+        const u32 count = names ? 6000 : 20000, before = names ? 200 : 10000, exports = names ? before : 1;
+        Bytes c{0x0f, 0xa2, 0xc3};
+        vector<std::pair<u32, u32>> all{{first, first + 3}};
+        for (u32 k = 0; k < before; k++) {
+            all.push_back({first + 3 + 6 * k, first + 9 + 6 * k});
+            put(c, {0xe8, 1, 0, 0, 0, 0xc3}); // call the next one
+        }
+        const u32 last = first + (u32)c.size(), target = last + 5 * count + 1;
+        all.push_back({last, target});
+        for (u32 k = 0; k < count; k++) {
+            put(c, {0xe8});
+            put(c, target + 5 * k - (first + (u32)c.size() + 4));
+            all.push_back({target + 5 * k, target + 5 * k + 5});
+        }
+        put(c, {0xc3});
+        for (u32 k = 0; k < count; k++) {
+            put(c, avx);
+            put(c, {0xc3});
+        }
+        const u32 table = first + page((u32)c.size()), text = table + 40 + 10 * exports;
+        Bytes e;
+        for (u32 v : {0u, 0u, 0u, 0u, 0u, exports, exports, table + 40, table + 40 + 4 * exports,
+                      table + 40 + 8 * exports})
+            put(e, v);
+        for (u32 k = 0; k < exports; k++)
+            put(e, first + 3 + 6 * k);
+        for (u32 k = 0; k < exports; k++)
+            put(e, text);
+        for (u32 k = 0; k < exports; k++)
+            put(e, {int(k & 255), int(k >> 8)});
+        e.resize(e.size() + 299, 'a');
+        put(e, {0});
+        auto r = check(listed({{first, code, &c}, {table, constant, &e}}, all, {{0, table, 40}}));
+        CHECK(r.verdict == Verdict::Undecided && r.findings.size() == count);
+        u64 paths = 0;
+        for (auto &d : r.findings)
+            for (auto &p : d.path)
+                paths += p.size();
+        CHECK(paths < 250000000);
+        CHECK(names || seconds < 10);
+    }
+    { // 100 MB of names of functions in sections that show the same 1 MB of the file
+        const Bytes c(0xff000, 0xc3), same(1 << 20, 1);
+        vector<Part> parts{{first, code, &c}};
+        for (u32 k = 0; k < 100; k++)
+            parts.push_back({0x100000 + (k << 20), constant, &same});
+        CHECK(check(program(parts, {})).why.find("again and again") != string::npos);
+    }
+    { // a driver for the firmware with 26,000 sections, two of them at the same address
+        const u32 count = 26000, reads = 100000, data = first + page(7 * reads + 1);
+        Bytes c, d(256, 1);
+        for (u32 k = 0; k < reads; k++) {
+            put(c, {0x48, 0x8b, 0x05}); // mov rax, [section]
+            put(c, data + 0x1000 * (k * 7919 % count) - (first + 7 * k + 7));
+        }
+        put(c, {0xc3});
+        vector<Part> parts{{first, code, &c}, {data, constant, &d}};
+        for (u32 k = 0; k < count; k++)
+            parts.push_back({data + 0x1000 * k, constant, &d});
+        Bytes f = listed(parts, {{first, first + (u32)c.size()}});
+        f[0x58 + 68] = 11;
+        CHECK(check(f).verdict == Verdict::Broken);
+    }
+    { // a table of relocations that claims 4 GB
+        const Bytes c{0x31, 0xc0, 0xc3};
+        Bytes r;
+        put(r, first);
+        put(r, 0xfffff000);
+        CHECK(
+            check(program({{first, code, &c}, {0x2000, constant, &r}}, {{5, 0x2000, 0xfffffff0}})).verdict ==
+            Verdict::Nothing);
+        CHECK(seconds < 1);
+    }
+    { // x86: 200,000 functions that nothing calls, and one address behind them
+        const u32 count = 200000, place = first + 2 * count + 1, data = first + page(2 * count + 16);
+        Bytes c, d(16, 1), r;
+        for (u32 k = 0; k < count; k++)
+            put(c, {0xc3, 0xcc});
+        put(c, {0xa1}); // mov eax, [data]
+        put(c, 0x400000 + data);
+        put(c, {0xc3});
+        put(r, place & ~0xfffu);
+        put(r, 12);
+        put(r, {int(place & 255), int(0x30 | (place >> 8 & 15)), 0, 0});
+        const vector<Part> parts{{first, code, &c}, {data, writable, &d}, {data + 0x1000, constant, &r}};
+        CHECK(check(program(parts, {{5, data + 0x1000, 12}}, true), true).verdict == Verdict::Nothing);
+        CHECK(seconds < 3);
+    }
+    { // x86: 20,000 addresses between bytes that are no code
+        const u32 count = 20000, data = first + page(16 * count + 1);
+        Bytes c{0xc3}, d(16, 1), r;
+        for (u32 k = 0; k < count; k++) {
+            put(c, {0xf4, 0xf4, 0xf4, 0xf4});
+            put(c, 0x400000 + data);
+            put(c, {0xf4, 0xf4, 0xf4, 0xf4, 0xf4, 0xf4, 0xf4, 0xf4});
+        }
+        for (u32 at = 0; at < 16 * count; at += 0x1000) {
+            put(r, first + at);
+            put(r, 8 + 2 * 256);
+            for (u32 k = 0; k < 256; k++) {
+                const u32 o = 16 * k + 5;
+                put(r, {at + o < c.size() ? int(o & 255) : 0, at + o < c.size() ? int(0x30 | o >> 8) : 0});
+            }
+        }
+        const vector<Part> parts{{first, code, &c}, {data, writable, &d}, {data + 0x1000, constant, &r}};
+        check(program(parts, {{5, data + 0x1000, (u32)r.size()}}, true), true);
+        CHECK(seconds < 3);
     }
 
     if (!bad)
