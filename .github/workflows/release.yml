@@ -83,3 +83,6 @@ jobs:
           expect 0 check release/ --cpu x86-64-v2 --old previous-release/
           expect 0 check plugin.dll --cpu haswell --all
           expect 2 check nothing.exe
+          expect 0 run --cpu nehalem app.exe
+          expect 0 run --cpu haswell bad/silent.exe one
+          expect 1 run --cpu nehalem bad/silent.exe one
