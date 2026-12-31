@@ -30,6 +30,21 @@ std::wstring wide(const string &s) {
     return w;
 }
 
+// What XGETBV says. The function of Windows can leave out some of it, and that of Wine does.
+u64 savedState() {
+    int r[4];
+    __cpuid(r, 1);
+    if (!(r[2] >> 27 & 1))
+        return 0;
+#ifdef _MSC_VER
+    return _xgetbv(0);
+#else
+    u32 a, d;
+    __asm__("xgetbv" : "=a"(a), "=d"(d) : "c"(0));
+    return a | u64(d) << 32;
+#endif
+}
+
 // One argument as programs take a command line apart
 std::wstring quoted(const std::wstring &a) {
     if (!a.empty() && a.find_first_of(L" \t\n\v\"") == std::wstring::npos)
@@ -308,7 +323,7 @@ bool Watch::hit(Watched &p, HANDLE thread, u64 at, bool &stop) {
         c.Rax = r[0], c.Rbx = r[1], c.Rcx = r[2], c.Rdx = r[3];
         c.Rip += b.stop.length;
     } else if (b.stop.kind == Stop::State) {
-        const u64 v = answers.state(GetEnabledXStateFeatures());
+        const u64 v = answers.state(savedState());
         c.Rax = u32(v), c.Rdx = v >> 32;
         c.Rip += b.stop.length;
     } else {
@@ -400,8 +415,9 @@ int Watch::loop(DWORD first) {
                 code = e.u.ExitProcess.dwExitCode;
             processes.erase(e.dwProcessId);
             if (e.dwProcessId == first && !stop && !processes.empty())
-                tell("note: the program has ended, but not " + std::to_string(processes.size()) +
-                     " that it started, and this waits for them\n");
+                tell("note: the program has ended. Still running, and waited for: " +
+                     std::to_string(processes.size()) + (processes.size() == 1 ? " program" : " programs") +
+                     " that it started\n");
             break;
         }
         if (stop)
