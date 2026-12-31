@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <fstream>
 #include <thread>
+#include <utility>
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -24,10 +25,12 @@ static const char usage[] =
     "rsoldcpu cpus\n"
     "\n"
     "Lists code that needs a newer processor than the oldest one you support, and says whether a CPU check\n"
-    "stands in front of it. Reads the files and never runs them.\n"
+    "stands in front of it. Reads the files and never runs them. Looks into packages: .zip, .nupkg, .whl,\n"
+    ".vsix, .jar, .msix, .tar.gz and more, and unpacks them in memory only.\n"
     "\n"
     "  --cpu NAME     oldest processor, see 'rsoldcpu cpus' (default: windows10)\n"
-    "  --old PATH     previous release; only what it did not have counts as a problem\n"
+    "  --old PATH     previous release, a file, folder or package; only what it did not have counts as a "
+    "problem\n"
     "  --all          also list functions behind a check and functions without a caller\n"
     "  --strict       files named after a processor or instruction set count as problems too\n"
     "  --symbols PATH folder with the .pdb files, when they are not next to the programs\n"
@@ -75,21 +78,31 @@ static void out(const char *format, ...) {
     show(stdout, text);
 }
 
-struct Input {
-    Place place;
-    string name;
-    string fault; // of a package that cannot be opened
-};
-
 static string utf8(const fs::path &p) {
     auto s = p.generic_u8string();
     return string(s.begin(), s.end());
 }
 
-static bool program(const fs::path &p) {
-    string e = utf8(p.extension());
-    for (char &c : e)
+struct Input {
+    Place place;
+    string name;
+    string fault; // of a package that cannot be opened
+    string where() const { return utf8(place.path) + (place.package ? "/" + name : ""); }
+};
+
+// Windows does not tell App.dll from app.dll
+static string folded(string s) {
+    for (char &c : s)
         c = (char)tolower((unsigned char)c);
+    return s;
+}
+
+// By the ending of its name, which may be in a package and in no known set of letters
+static bool program(const string &name) {
+    const size_t dot = name.rfind('.');
+    if (dot == string::npos || dot == 0 || name[dot - 1] == '/')
+        return false;
+    const string e = folded(name.substr(dot));
     for (const char *k : {".exe", ".dll", ".pyd", ".node", ".ocx", ".cpl", ".scr", ".ax", ".drv", ".sys"})
         if (e == k)
             return true;
@@ -116,39 +129,41 @@ static bool wanted(const fs::directory_entry &d) {
     std::error_code e;
     if (d.symlink_status(e).type() != fs::file_type::directory && fs::is_directory(d.path(), e))
         return true; // on Windows a junction is one as well, and it is no symlink there
-    if (program(d.path()))
+    if (program(utf8(d.path())))
         return d.is_regular_file(e) || (d.is_symlink(e) && !d.exists(e));
     return d.is_regular_file(e) && startsAsProgram(d.path());
 }
 
-// The programs in a package, with NAME in front of theirs, and those in packages in it
-static void unpack(Bytes bytes, const string &name, int depth, vector<Input> &out) {
-    const auto package = std::make_shared<const Package>(std::move(bytes));
+static const char *const notRead = "a kind of package that is not read, unpack it first";
+
+// The programs in a package, with NAME in front of theirs, and those in packages in it. FROM is where the
+// package is.
+static void unpack(Bytes bytes, const string &name, const Place &from, int depth, vector<Input> &out) {
+    const auto package =
+        std::make_shared<const Package>(std::move(bytes), from.package ? from.package->left : nullptr);
     if (!package->fault.empty()) {
-        out.push_back({{}, name, package->fault});
+        out.push_back({from, name, package->fault});
         return;
     }
     const string front = name.empty() ? "" : name + "/";
     for (size_t k = 0; k < package->files.size(); k++) {
         const Packed &f = package->files[k];
-        Place p;
+        Place p = from;
         p.package = package;
         p.file = k;
-        if (Package::named(f.name) && depth < 3) {
-            constexpr u64 most = 1500000000;
-            string why, all;
-            const auto in = f.size <= most ? package->open(f, why) : nullptr;
-            if (in) {
-                all.resize((size_t)f.size);
-                if (!in->read(all.data(), (std::streamsize)all.size()))
-                    why = "damaged, it cannot be unpacked";
-            } else if (why.empty())
-                why = "too large to unpack, unpack it first";
-            if (why.empty())
-                unpack(Bytes(std::move(all)), front + f.name, depth + 1, out);
+        const bool inner = Package::named(f.name);
+        if (inner && !f.size) // it holds nothing, SciPy has one like that
+            continue;
+        if (inner && depth < 3) {
+            Bytes all{string()};
+            p.around += f.name + "/";
+            if (string why; package->unpack(f, all, why))
+                unpack(std::move(all), front + f.name, p, depth + 1, out);
             else
-                out.push_back({{}, front + f.name, why});
-        } else if (program(fs::path(std::u8string(f.name.begin(), f.name.end()))) || startsAsProgram(p))
+                out.push_back({std::move(p), front + f.name, why});
+        } else if (inner || Package::closed(f.name))
+            out.push_back({std::move(p), front + f.name, inner ? "too deep in other packages" : notRead});
+        else if (program(f.name) || startsAsProgram(p))
             out.push_back({std::move(p), front + f.name, ""});
     }
 }
@@ -162,21 +177,28 @@ static string commonFolder(const vector<Input> &all) {
     return front;
 }
 
+static void byName(vector<Input> &all) {
+    std::sort(all.begin(), all.end(), [](auto &x, auto &y) { return x.name < y.name; });
+}
+
 static bool collect(const string &arg, vector<Input> &out) {
     std::error_code e;
     fs::path p(std::u8string(arg.begin(), arg.end()));
     if (fs::is_regular_file(p, e)) {
-        if (!Package::named(arg)) {
-            out.push_back({p, utf8(p.filename()), ""});
+        const string own = utf8(p.filename());
+        if (!Package::named(own)) {
+            out.push_back({p, own, Package::closed(own) ? notRead : ""});
             return true;
         }
         vector<Input> found;
-        unpack(Bytes(p), "", 0, found);
+        Place place = p;
+        place.around = own;
+        unpack(Bytes(p), "", place, 0, found);
         const string front = commonFolder(found);
         for (auto &x : found) {
-            x.name = x.name.empty() ? utf8(p.filename()) : x.name.substr(front.size());
-            x.place.path = p;
+            x.name = x.name.empty() ? own : x.name.substr(front.size());
         }
+        byName(found);
         out.insert(out.end(), found.begin(), found.end());
         return true;
     }
@@ -186,17 +208,24 @@ static bool collect(const string &arg, vector<Input> &out) {
     fs::recursive_directory_iterator it(p, e), end;
     for (; !e && it != end; it.increment(e)) {
         const string name = utf8(it->path().lexically_relative(p));
-        if (std::error_code no; Package::named(name) && it->is_regular_file(no))
-            unpack(Bytes(it->path()), name, 0, found);
+        std::error_code no;
+        if (Package::named(name) && it->is_regular_file(no)) {
+            Place place = p; // the name begins with that of the package
+            place.around = name;
+            unpack(Bytes(it->path()), name, place, 0, found);
+            if (!found.empty() && !found.back().place.package) // the package itself has a fault
+                found.back().place.path = it->path();
+        } else if (Package::closed(name) && it->is_regular_file(no))
+            found.push_back({it->path(), name, notRead});
         else if (wanted(*it))
             found.push_back({it->path(), name, ""});
     }
-    std::sort(found.begin(), found.end(), [](auto &x, auto &y) { return x.name < y.name; });
+    byName(found);
     out.insert(out.end(), found.begin(), found.end());
     return !e;
 }
 
-static vector<FileReport> checkAll(const vector<Input> &in, IsaSet has, unsigned jobs, bool x86,
+static vector<FileReport> checkAll(vector<Input> &in, IsaSet has, unsigned jobs, bool x86,
                                    const fs::path &symbols) {
     vector<FileReport> out(in.size());
     std::atomic<size_t> next = 0;
@@ -205,8 +234,10 @@ static vector<FileReport> checkAll(const vector<Input> &in, IsaSet has, unsigned
         pool.emplace_back([&] {
             for (size_t i; (i = next++) < in.size();)
                 try {
+                    // a package goes out of memory with the last of its programs
+                    const Place place = std::exchange(in[i].place, {});
                     if (in[i].fault.empty())
-                        out[i] = checkFile(in[i].place, in[i].name, has, x86, symbols);
+                        out[i] = checkFile(place, in[i].name, has, x86, symbols);
                     else {
                         out[i].name = in[i].name;
                         out[i].why = in[i].fault;
@@ -226,13 +257,6 @@ static vector<FileReport> checkAll(const vector<Input> &in, IsaSet has, unsigned
     for (auto &t : pool)
         t.join();
     return out;
-}
-
-// Windows does not tell App.dll from app.dll
-static string folded(string s) {
-    for (char &c : s)
-        c = (char)tolower((unsigned char)c);
-    return s;
 }
 
 static void print(FileReport &r, const FileReport *old, bool all) {
@@ -412,6 +436,9 @@ static int run(vector<string> args) {
     if (files.empty())
         return fail("no Windows programs in there");
 
+    vector<string> places;
+    for (auto &x : files)
+        places.push_back(x.where());
     auto now = checkAll(files, c->has, jobs, x86, folder), then = checkAll(before, c->has, jobs, x86, {});
     // one file against one file may have been renamed
     bool pair = files.size() == 1 && before.size() == 1;
@@ -446,7 +473,7 @@ static int run(vector<string> args) {
         if (!old.empty() && !o)
             o = &none;
         if (times[r.name] > 1)
-            r.name = utf8(files[k].place.path) + (files[k].place.package ? "/" + r.name : "");
+            r.name = places[k];
         print(r, o, all);
         count[r.verdict]++;
         lost |= r.verdict == Verdict::Broken;

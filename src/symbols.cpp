@@ -347,7 +347,7 @@ const char *Symbols::pdb(const Place &place, const u8 *id, u32 age) {
             u32 flags = 0, offset = 0, rva = 0;
             take(some, o, size);
             take(some, o + 2, kind);
-            if (kind == 0x110e && take(some, o + 4, flags) && take(some, o + 8, offset) &&
+            if (kind == 0x110e && size >= 14 && take(some, o + 4, flags) && take(some, o + 8, offset) &&
                 take(some, o + 12, section) && flags & 2 && address(section, offset, rva))
                 starts.push_back({rva, keep(text, textAt(some, o + 14, o + 2 + size)), 0});
             if (size < 2)
@@ -376,7 +376,7 @@ const Symbols::Read &Symbols::detail(u32 number) const {
         take(raw, o, size);
         take(raw, o + 2, kind);
         // S_GPROC32, S_LPROC32 and the same with another kind of type number
-        if ((kind == 0x1110 || kind == 0x110f || kind == 0x1146 || kind == 0x1147) &&
+        if ((kind == 0x1110 || kind == 0x110f || kind == 0x1146 || kind == 0x1147) && size >= 37 &&
             take(raw, o + 32, offset) && take(raw, o + 36, section) && address(section, offset, rva))
             r.functions.push_back({rva, keep(r.text, textAt(raw, o + 39, o + 2 + size)), 0});
         if (size < 2)

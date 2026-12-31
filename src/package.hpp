@@ -2,6 +2,7 @@
 // .tar.gz. Nothing is written to the disk.
 #pragma once
 #include "pe.hpp"
+#include <atomic>
 #include <filesystem>
 #include <istream>
 #include <memory>
@@ -33,21 +34,30 @@ struct Packed { // a file in a package
 
 class Package {
   public:
+    // How much a package may unpack, with those in it. Small files can be made that hold far more than a
+    // disk.
+    using Allowance = std::shared_ptr<std::atomic<i64>>;
     // By the ending of its name
     static bool named(const string &name);
-    // Reads the list of its files. FAULT says what is wrong when there is none.
-    explicit Package(Bytes bytes);
+    // A kind of package that is not read
+    static bool closed(const string &name);
+    // Reads the list of its files. FAULT says what is wrong when there is none. LEFT is that of the package
+    // around it.
+    explicit Package(Bytes bytes, Allowance left = nullptr);
+    Allowance left;
     string fault;
     vector<Packed> files;
     // The content, unpacked while it is read. Null, with the reason in WHY, when it cannot be unpacked.
     std::unique_ptr<std::istream> open(const Packed &file, string &why) const;
     // by its whole name, whatever the case, or null
     const Packed *find(const string &name) const;
+    // All of a file in it, for a package in a package
+    bool unpack(const Packed &file, Bytes &to, string &why) const;
 
   private:
     Bytes bytes;
     std::unordered_map<string, size_t> names; // in small letters
-    void add(Packed file);
+    bool add(Packed file);
     void gzip();
     void zip();
     void tar();
@@ -58,6 +68,7 @@ struct Place {
     std::filesystem::path path;
     std::shared_ptr<const Package> package;
     size_t file = 0; // in the package
+    string around;   // names of the packages
 
     Place() = default;
     Place(std::filesystem::path p) : path(std::move(p)) {}

@@ -32,7 +32,7 @@ struct Codes {
                 for (u32 t = turned; t < 1 << quick; t += 1u << k)
                     table[t] = u16(symbol[at] << 4 | k);
             }
-        return left == 0 || n - count[0] <= 1; // only a single code may leave room
+        return left == 0 || count[0] + count[1] == n; // a single code of one bit may leave room
     }
 };
 
@@ -118,7 +118,7 @@ bool Inflate::header() {
     for (int k = 0; k < codes; k++)
         lengths[order[k]] = u8(bits(3));
     Codes c;
-    if (!c.set(lengths, 19))
+    if (!c.set(lengths, 19) || c.count[0] > 17)
         return false;
     std::fill(lengths, lengths + 19, u8(0));
     for (int k = 0; k < literals + distances && !failed;) {

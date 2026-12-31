@@ -327,7 +327,12 @@ FileReport checkFile(const Place &place, const string &name, IsaSet has, bool x8
                      const std::filesystem::path &folder) {
     FileReport r;
     r.name = name;
-    r.named = namedAfterCpu(name);
+    // "app_v2.zip" is the second version of something, and not made for a processor
+    string around = place.around;
+    for (size_t k; (k = around.find("_v")) != string::npos;)
+        around[k] = '-';
+    r.named =
+        namedAfterCpu(place.package ? place.package->files[place.file].name : name) || namedAfterCpu(around);
     vector<u8> bytes;
     u64 size = 0;
     if (std::error_code e; !place.package && std::filesystem::is_directory(place.path, e)) {
@@ -335,7 +340,7 @@ FileReport checkFile(const Place &place, const string &name, IsaSet has, bool x8
         r.why = "a link to another folder, name that folder to check it";
         return r;
     }
-    const auto in = place.open(&r.why);
+    auto in = place.open(&r.why);
     if (!in && !r.why.empty()) { // in a package
         if (r.why.rfind("damaged", 0))
             r.verdict = Verdict::NotChecked;
@@ -343,6 +348,10 @@ FileReport checkFile(const Place &place, const string &name, IsaSet has, bool x8
     }
     if (!in || !readFile(*in, bytes, size)) {
         r.why = place.package ? "damaged, it cannot be unpacked" : "cannot be read";
+        if (place.package && *place.package->left < 0) {
+            r.verdict = Verdict::NotChecked;
+            r.why = "its package is too large when it is unpacked, unpack it first";
+        }
         return r;
     }
     Analysis a;
@@ -356,6 +365,7 @@ FileReport checkFile(const Place &place, const string &name, IsaSet has, bool x8
         r.why = "damaged, a part of the file is missing";
         return r;
     }
+    in.reset();
     if (loaded && a.image.repeated()) {
         r.verdict = Verdict::NotChecked;
         r.why = "its sections show the same bytes again and again";

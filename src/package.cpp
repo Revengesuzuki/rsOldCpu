@@ -4,6 +4,7 @@
 #include "inflate.hpp"
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
 #include <fstream>
 #include <sstream>
 namespace fs = std::filesystem;
@@ -24,17 +25,57 @@ template <class T> static T number(const u8 *p) {
     return v;
 }
 
+// A number in the head of a file in a .tar
+static u64 octal(const u8 *h, int from, int n) {
+    u64 v = 0;
+    if (h[from] & 0x80) // in binary, for sizes of 8 GB and more
+        for (int k = from + n - 8; k < from + n; k++)
+            v = v << 8 | h[k];
+    else
+        for (int k = from; k < from + n && h[k]; k++)
+            if (h[k] >= '0' && h[k] <= '7')
+                v = v * 8 + u64(h[k] - '0');
+    return v;
+}
+
+static bool isTar(const u8 *h) {
+    u64 sum = 0, high = 0;
+    for (int k = 0; k < 512; k++) {
+        const bool own = k >= 148 && k < 156;
+        sum += own ? ' ' : h[k];
+        high += !own && h[k] > 127;
+    }
+    // some old programs count letters above 127 as negative numbers
+    const u64 want = octal(h, 148, 8);
+    return h[0] && (sum == want || sum - 256 * high == want);
+}
+
+static const char *const damaged = "damaged, it cannot be unpacked";
+static const char *const tooLarge = "too large to unpack, unpack it first";
+
 Bytes::Bytes(fs::path p) : path(std::move(p)) {
     std::ifstream in(path, std::ios::binary | std::ios::ate);
     if (in && in.tellg() > 0)
         length = (u64)in.tellg();
 }
 
-Bytes::Bytes(string all) : content(std::make_shared<const string>(std::move(all))), length(content->size()) {}
+// What packages in packages take in memory, all together
+static std::atomic<u64> kept = 0;
+constexpr u64 mostKept = 2000000000, mostInOne = 1500000000;
+
+Bytes::Bytes(string all) : length(all.size()) {
+    kept += length;
+    content = std::shared_ptr<const string>(new string(std::move(all)), [](const string *s) {
+        kept -= s->size();
+        delete s;
+    });
+}
 
 bool Bytes::read(u64 at, void *to, size_t n) const {
     if (at > length || n > length - at)
         return false;
+    if (!n) // TO can be null then
+        return true;
     if (content) {
         memcpy(to, content->data() + at, n);
         return true;
@@ -74,9 +115,11 @@ struct Unpacking : std::streambuf {
     bool plain, bad = false;
     std::unique_ptr<Inflate> inflate;
     string text;
+    Package::Allowance allowed;
 
-    Unpacking(std::unique_ptr<std::istream> in, const Packed &f)
-        : from(std::move(in)), left(f.bytes), size(f.size), want(f.sum), plain(f.method == 0) {
+    Unpacking(std::unique_ptr<std::istream> in, const Packed &f, Package::Allowance a)
+        : from(std::move(in)), left(f.bytes), size(f.size), want(f.sum), plain(f.method == 0),
+          allowed(std::move(a)) {
         inflate = std::make_unique<Inflate>([this](u8 *to, size_t n) { return packed(to, n); });
         setg(nullptr, nullptr, nullptr);
     }
@@ -90,11 +133,18 @@ struct Unpacking : std::streambuf {
     // has TEXT at least N bytes?
     bool upTo(u64 n) {
         const size_t at = size_t(gptr() - eback());
+        // nothing gets larger than this when it is unpacked
+        if (n > text.size() + text.size() / 2)
+            text.reserve((size_t)std::min(n, text.size() + (left + 65536) * 1032));
         while (text.size() < n && !bad) {
             const size_t had = text.size(),
-                         part = (size_t)std::min<u64>(size - had, std::max<u64>(1 << 18, had / 2));
+                         part = (size_t)std::min<u64>(size - had, std::max<u64>(4096, had / 2));
             if (!part)
                 break;
+            if ((*allowed -= (i64)part) < 0) {
+                bad = true;
+                break;
+            }
             text.resize(had + part);
             u8 *to = (u8 *)&text[had];
             const size_t got = plain ? packed(to, part) : inflate->read(to, part);
@@ -156,19 +206,29 @@ std::unique_ptr<std::istream> Bytes::open() const {
 bool Package::named(const string &name) {
     const string n = lower(name);
     for (const char *end : {".zip", ".nupkg", ".whl", ".vsix", ".jar", ".msix", ".msixbundle", ".appx",
-                            ".appxbundle", ".xpi", ".tar", ".tar.gz", ".tgz", ".gem", ".crate"})
+                            ".appxbundle", ".xpi", ".egg", ".tar", ".tar.gz", ".tgz", ".gem", ".crate"})
         if (endsWith(n, end))
             return true;
     return false;
 }
 
-static const char *const damaged = "damaged, the package cannot be unpacked";
+bool Package::closed(const string &name) {
+    const string n = lower(name);
+    for (const char *end :
+         {".7z", ".rar", ".cab", ".msi", ".tar.xz", ".txz", ".tar.bz2", ".tbz2", ".tar.zst"})
+        if (endsWith(n, end))
+            return true;
+    return false;
+}
 
-Package::Package(Bytes all) : bytes(std::move(all)) {
-    u8 head[2]{}, mark[5]{};
+Package::Package(Bytes all, Allowance a) : left(std::move(a)), bytes(std::move(all)) {
+    if (!left) // real packages stay far below that
+        left = std::make_shared<std::atomic<i64>>(
+            i64(2000000000 + 50 * std::min<u64>(bytes.size(), 1ull << 50)));
+    u8 head[2]{}, block[512]{};
     if (bytes.read(0, head, 2) && head[0] == 0x1f && head[1] == 0x8b)
         gzip();
-    else if (bytes.read(257, mark, 5) && !memcmp(mark, "ustar", 5))
+    else if (bytes.read(0, block, 512) && isTar(block))
         tar();
     else
         zip();
@@ -176,48 +236,57 @@ Package::Package(Bytes all) : bytes(std::move(all)) {
 
 // A .tar.gz is one stream, so all of it has to be unpacked to find anything
 void Package::gzip() {
-    constexpr u64 most = 1500000000;
     fault = damaged;
-    u8 head[10]{};
-    if (!bytes.read(0, head, 10) || head[2] != 8)
-        return;
-    u64 at = 10;
-    auto text = [&] {
-        for (u8 c = 1; c && at < 100000 && bytes.read(at, &c, 1);)
-            at++;
-    };
-    u8 extra[2]{};
-    if (head[3] & 4 && bytes.read(at, extra, 2))
-        at += 2 + number<u16>(extra);
-    if (head[3] & 8)
-        text();
-    if (head[3] & 16)
-        text();
-    if (head[3] & 2)
-        at += 2;
-    auto in = bytes.open();
-    in->seekg((std::streamoff)at);
-    Inflate inflate([&](u8 *to, size_t n) {
-        in->read((char *)to, (std::streamsize)n);
-        at += (u64)in->gcount();
-        return (size_t)in->gcount();
-    });
+    const u64 most = std::min(mostInOne, mostKept - std::min(mostKept, kept.load()));
     string out;
-    u32 sum = 0;
-    for (size_t got = 1; got && out.size() <= most;) {
-        const size_t had = out.size();
-        out.resize(had + std::max<size_t>(1 << 20, had / 2));
-        got = inflate.read((u8 *)&out[had], out.size() - had);
-        out.resize(had + got);
-        sum = checksum(sum, (const u8 *)out.data() + had, got);
+    // the last 4 bytes have the size, and nothing gets larger than 1032 times when it is unpacked
+    if (u8 size[4]{}; bytes.size() > 18 && bytes.read(bytes.size() - 4, size, 4))
+        out.reserve(
+            (size_t)std::min({most + (1 << 18), bytes.size() * 1032, u64(number<u32>(size)) + (1 << 16)}));
+    const auto in = bytes.open();
+    for (u64 at = 0;;) { // there can be several parts, one behind the other
+        u8 head[10]{}, extra[2]{}, end[4]{};
+        if (!bytes.read(at, head, 10) || head[0] != 0x1f || head[1] != 0x8b) {
+            if (!at)
+                return;
+            break; // zeros can follow
+        }
+        if (head[2] != 8)
+            return;
+        at += 10;
+        if (head[3] & 4 && bytes.read(at, extra, 2))
+            at += 2 + number<u16>(extra);
+        for (int flag : {8, 16}) // a name and a remark
+            if (u8 c = 1; head[3] & flag)
+                for (const u64 last = at + 5000; c && at < last && bytes.read(at, &c, 1);)
+                    at++;
+        if (head[3] & 2)
+            at += 2;
+        in->clear();
+        in->seekg((std::streamoff)at);
+        Inflate inflate([&](u8 *to, size_t n) {
+            in->read((char *)to, (std::streamsize)n);
+            at += (u64)in->gcount();
+            return (size_t)in->gcount();
+        });
+        u32 sum = 0;
+        for (size_t got = 1; got;) {
+            const size_t had = out.size(),
+                         part = std::max<size_t>(1 << 16, std::min(had / 2, out.capacity() - had));
+            out.resize(had + part);
+            got = inflate.read((u8 *)&out[had], part);
+            out.resize(had + got);
+            sum = checksum(sum, (const u8 *)out.data() + had, got);
+            if (out.size() > most || (*left -= (i64)got) < 0) {
+                fault = tooLarge;
+                return;
+            }
+        }
+        at -= inflate.unused();
+        if (inflate.damaged() || !bytes.read(at, end, 4) || number<u32>(end) != sum)
+            return;
+        at += 8;
     }
-    u8 end[4]{};
-    if (out.size() > most) {
-        fault = "too large to unpack, unpack it first";
-        return;
-    }
-    if (inflate.damaged() || !bytes.read(at - inflate.unused(), end, 4) || number<u32>(end) != sum)
-        return;
     out.shrink_to_fit();
     bytes = Bytes(std::move(out));
     fault.clear();
@@ -225,61 +294,88 @@ void Package::gzip() {
 }
 
 void Package::tar() {
+    // what stands in front of the head of a file and changes it
     string longName;
+    u64 longSize = ~u64(0);
+    bool holes = false;
     for (u64 at = 0; at + 512 <= bytes.size();) {
-        char h[512];
+        u8 h[512];
         if (!bytes.read(at, h, 512))
             break;
         if (!h[0]) // two empty blocks are the end
             return;
-        auto octal = [&](int from, int n) {
-            u64 v = 0;
-            if (h[from] & 0x80) // in binary, for sizes of 8 GB and more
-                for (int k = from + n - 8; k < from + n; k++)
-                    v = v << 8 | u8(h[k]);
-            else
-                for (int k = from; k < from + n && h[k]; k++)
-                    if (h[k] >= '0' && h[k] <= '7')
-                        v = v * 8 + u64(h[k] - '0');
-            return v;
-        };
-        u64 sum = 0;
-        for (int k = 0; k < 512; k++)
-            sum += k >= 148 && k < 156 ? ' ' : u8(h[k]);
-        const u64 size = octal(124, 12);
-        const char kind = h[156];
-        if (sum != octal(148, 8) || size > bytes.size() - at - 512) {
+        const char kind = (char)h[156];
+        // links, devices and folders can have a size, and no data
+        const bool file = kind == '0' || kind == '7' || kind == 'S' || !kind;
+        const u64 size = kind >= '1' && kind <= '6'    ? 0
+                         : file && longSize != ~u64(0) ? longSize
+                                                       : octal(h, 124, 12);
+        if (!isTar(h) || size > bytes.size() - at - 512) {
             fault = damaged;
             return;
         }
-        auto part = [&](int from, int n) { return string(h + from, strnlen(h + from, size_t(n))); };
+        if (u8 more = h[482]; kind == 'S') // the list of holes goes on in the next blocks
+            while (more && at + 1024 <= bytes.size() && bytes.read(at + 512 + 504, &more, 1))
+                at += 512;
+        auto part = [&](int from, int n) {
+            const char *p = (const char *)h + from;
+            return string(p, strnlen(p, size_t(n)));
+        };
         if ((kind == 'L' || kind == 'x') &&
             size < 100000) { // the name of the next file, as GNU and POSIX write it
             string more((size_t)size, 0);
             bytes.read(at + 512, more.data(), more.size());
             if (kind == 'L')
                 longName = more.c_str();
-            else if (const size_t p = more.find(" path="); p != string::npos)
-                longName = more.substr(p + 6, more.find('\n', p) - p - 6);
-        } else if (kind == '0' || !kind) {
+            for (size_t o = 0;
+                 kind == 'x' && o < more.size();) { // "25 path=folder/name.dll" and a line break
+                const size_t n = strtoul(more.c_str() + o, nullptr, 10), key = more.find(' ', o) + 1,
+                             is = more.find('=', o) + 1;
+                if (!key || !is || is < key || n < is - o + 1 || n > more.size() - o)
+                    break;
+                const string name = more.substr(key, is - key - 1), value = more.substr(is, o + n - is - 1);
+                if (name == "path")
+                    longName = value;
+                else if (name == "size")
+                    longSize = strtoull(value.c_str(), nullptr, 10);
+                else if (name.rfind("GNU.sparse.", 0) == 0)
+                    holes = true;
+                o += n;
+            }
+        } else if (file) {
             Packed f;
             const string folder = !memcmp(h + 257, "ustar\0", 6) ? part(345, 155) : "";
             f.name = !longName.empty() ? longName : (folder.empty() ? "" : folder + "/") + part(0, 100);
             f.size = f.bytes = size;
             f.at = at + 512;
-            add(std::move(f));
+            f.method =
+                holes || kind == 'S' ? 99 : 0; // with holes in it, which are listed in front of the data
+            if (!add(std::move(f)))
+                return;
+        }
+        if (kind != 'L' && kind != 'K' && kind != 'x' && kind != 'g') {
             longName.clear();
+            longSize = ~u64(0);
+            holes = false;
         }
         at += 512 + (size + 511) / 512 * 512;
     }
 }
 
-void Package::add(Packed f) {
+bool Package::add(Packed f) {
+    // the list takes memory as well, and names that repeat hardly take any place when they are packed
+    if ((*left -= 10000) < 0) {
+        files.clear();
+        names.clear();
+        fault = tooLarge;
+        return false;
+    }
     std::replace(f.name.begin(), f.name.end(), '\\', '/');
     if (f.name.empty() || f.name.back() == '/')
-        return;
+        return true;
     names.emplace(lower(f.name), files.size());
     files.push_back(std::move(f));
+    return true;
 }
 
 void Package::zip() {
@@ -310,13 +406,18 @@ void Package::zip() {
     if (size > listEnd || size > 1000000000)
         return;
     // something can stand in front of a package, then all places are that much too small
-    const u64 start = listEnd - size, shift = start - std::min(start, at);
-    if (at > start)
+    u64 start = listEnd - size, shift = 0;
+    if (u8 sign[4]{}; at <= start && bytes.read(at, sign, 4) && number<u32>(sign) == 0x02014b50)
+        start = at;
+    else if (at <= start)
+        shift = start - at;
+    else
         return;
     vector<u8> list((size_t)size);
     if (!bytes.read(start, list.data(), list.size()))
         return;
-    for (u64 o = 0; files.size() < count && o + 46 <= size;) {
+    u64 seen = 0;
+    for (u64 o = 0; o + 46 <= size; seen++) {
         const u8 *p = &list[(size_t)o];
         const u64 name = number<u16>(p + 28), extra = number<u16>(p + 30), note = number<u16>(p + 32);
         if (number<u32>(p) != 0x02014b50 || o + 46 + name + extra + note > size)
@@ -341,12 +442,10 @@ void Package::zip() {
         f.at += shift;
         f.local = true;
         o += 46 + name + extra + note;
-        if (f.name.empty() || f.name.back() == '/')
-            count--;
-        else
-            add(std::move(f));
+        if (!add(std::move(f)))
+            return;
     }
-    if (files.size() < count)
+    if ((seen & 0xffff) != (count & 0xffff)) // some programs write no more than these bits
         return;
     fault.clear();
 }
@@ -357,7 +456,11 @@ std::unique_ptr<std::istream> Package::open(const Packed &file, string &why) con
         return nullptr;
     }
     if (file.method != 0 && file.method != 8) {
-        why = "is packed in a way that is not read, unpack it first";
+        why = "packed in a way that is not read, unpack it first";
+        return nullptr;
+    }
+    if (file.size > mostInOne) {
+        why = tooLarge;
         return nullptr;
     }
     Packed f = file;
@@ -375,7 +478,29 @@ std::unique_ptr<std::istream> Package::open(const Packed &file, string &why) con
     }
     auto in = bytes.open();
     in->seekg((std::streamoff)f.at);
-    return std::make_unique<Stream>(std::make_unique<Unpacking>(std::move(in), f));
+    return std::make_unique<Stream>(std::make_unique<Unpacking>(std::move(in), f, left));
+}
+
+bool Package::unpack(const Packed &file, Bytes &to, string &why) const {
+    if (file.size > mostKept - std::min(mostKept, kept.load())) {
+        why = tooLarge;
+        return false;
+    }
+    const auto in = open(file, why);
+    if (!in)
+        return false;
+    string all;
+    // piece by piece, because the size can be wrong
+    for (u64 had = 0; had < file.size; had = all.size()) {
+        const u64 part = std::min<u64>(file.size - had, std::max<u64>(1 << 16, had));
+        all.resize(size_t(had + part));
+        if (!in->read(&all[(size_t)had], (std::streamsize)part)) {
+            why = *left < 0 ? tooLarge : damaged;
+            return false;
+        }
+    }
+    to = Bytes(std::move(all));
+    return true;
 }
 
 const Packed *Package::find(const string &name) const {
