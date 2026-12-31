@@ -325,6 +325,8 @@ void Analysis::findInitialisers() {
                         if (good)
                             for (u32 a : v) {
                                 buildFunction(a);
+                                if ((tangled = overlapping()))
+                                    return;
                                 if (initialisers.insert(a).second)
                                     roots.push_back(a);
                             }
@@ -369,6 +371,8 @@ void Analysis::findInitialisers() {
                  q += step) {
                 u32 t = v - image.base;
                 buildFunction(t);
+                if ((tangled = overlapping()))
+                    return;
                 roots.push_back(t);
                 initialisers.insert(t);
             }
@@ -637,7 +641,7 @@ bool Analysis::ownCpuCheck() {
 
 // The constant that the code in front of instruction K puts into ECX, or -1
 i64 Analysis::constantInCx(const Blk &b, size_t k) {
-    while (k-- > 0)
+    for (; k-- > 0; spend(1))
         if (b.code[k].wr >> 1 & 1)
             return b.code[k].op == Op::Mov && b.code[k].imm ? b.code[k].iv : -1;
     return -1;

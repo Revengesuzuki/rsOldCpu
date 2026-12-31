@@ -2,12 +2,21 @@
 #include "report.hpp"
 #include <algorithm>
 #include <atomic>
+#include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <thread>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+
+#include <io.h>
+#endif
 namespace fs = std::filesystem;
 
 static const char usage[] =
@@ -27,6 +36,43 @@ static const char usage[] =
     "Exit code: 0 no problem found, 1 problem found, 2 wrong use, a damaged file or nothing that could be "
     "checked.\n"
     "'undecided' and 'not checked' are not a pass and do not change the exit code: read those lines.\n";
+
+// A console of Windows shows UTF-8 as other letters unless it gets the text as UTF-16. Files and pipes get it
+// as it is.
+static void show(FILE *to, const string &text) {
+#ifdef _WIN32
+    const HANDLE console = (HANDLE)_get_osfhandle(_fileno(to));
+    if (DWORD mode = 0; GetConsoleMode(console, &mode)) {
+        fflush(to);
+        std::wstring wide(text.size(), 0);
+        wide.resize(
+            MultiByteToWideChar(CP_UTF8, 0, text.data(), (int)text.size(), wide.data(), (int)wide.size()));
+        for (size_t k = 0, n = 0; k < wide.size(); k += n) {
+            n = std::min<size_t>(wide.size() - k, 8000); // older consoles take 64 KB at a time
+            n -= n > 1 && wide[k + n - 1] >= 0xd800 && wide[k + n - 1] < 0xdc00;
+            DWORD done = 0;
+            WriteConsoleW(console, &wide[k], (DWORD)n, &done, nullptr);
+        }
+        return;
+    }
+#endif
+    fwrite(text.data(), 1, text.size(), to);
+}
+
+#if defined __GNUC__ && !defined _WIN32
+static void out(const char *format, ...) __attribute__((format(printf, 1, 2)));
+#endif
+static void out(const char *format, ...) {
+    va_list values, again;
+    va_start(values, format);
+    va_copy(again, values);
+    string text((size_t)std::max(0, vsnprintf(nullptr, 0, format, values)) + 1, 0);
+    vsnprintf(text.data(), text.size(), format, again);
+    va_end(again);
+    va_end(values);
+    text.pop_back();
+    show(stdout, text);
+}
 
 struct Input {
     fs::path path;
@@ -122,9 +168,11 @@ static string folded(string s) {
 }
 
 static void print(FileReport &r, const FileReport *old, bool all) {
-    printf("%s\n", printable(r.name).c_str());
+    // GitHub takes a line that starts with "::" for a command
+    const bool command = r.name.compare(std::min(r.name.find_first_not_of(' '), r.name.size()), 2, "::") == 0;
+    out("%s%s\n", command ? "./" : "", printable(r.name).c_str());
     if (r.verdict == Verdict::NotChecked || r.verdict == Verdict::Broken) {
-        printf("  not checked: %s\n", r.why.c_str());
+        out("  not checked: %s\n", r.why.c_str());
         return;
     }
     int hidden = 0, shown = 0;
@@ -144,30 +192,30 @@ static void print(FileReport &r, const FileReport *old, bool all) {
             continue;
         }
         shown++;
-        printf("  %-15s %s  function %x%s%s%s\n", resultName(d.result), isaNames(d.isas).c_str(), d.rva,
-               d.name.empty() ? "" : " ", d.name.c_str(),
-               old && !quiet ? (isNew(d) ? "  [new]" : "  [as before]") : "");
+        out("  %-15s %s  function %x%s%s%s\n", resultName(d.result), isaNames(d.isas).c_str(), d.rva,
+            d.name.empty() ? "" : " ", d.name.c_str(),
+            old && !quiet ? (isNew(d) ? "  [new]" : "  [as before]") : "");
         if (!d.why.empty())
-            printf("      %s\n", d.why.c_str());
+            out("      %s\n", d.why.c_str());
         if (d.at)
-            printf("      first at %x: %s\n", d.at, d.text.c_str());
+            out("      first at %x: %s\n", d.at, d.text.c_str());
         if (d.path.size() > 1) {
-            printf("      path:");
+            out("      path:");
             for (size_t k = 0; k < d.path.size(); k++)
-                printf("%s %s", k ? " ->" : "", d.path[k].c_str());
-            printf("\n");
+                out("%s %s", k ? " ->" : "", d.path[k].c_str());
+            out("\n");
         }
         for (auto &m : d.maybe)
-            printf("      %s branch at %x in %x%s%s\n",
-                   &m == &d.maybe[0] ? "possible check:" : "            or:", m.at, m.function,
-                   m.test.empty() ? "" : ", ", m.test.c_str());
+            out("      %s branch at %x in %x%s%s\n",
+                &m == &d.maybe[0] ? "possible check:" : "            or:", m.at, m.function,
+                m.test.empty() ? "" : ", ", m.test.c_str());
         if (d.maybe.empty() && d.searched && d.result == Result::Undecided && !d.path.empty())
-            printf("      no branch on this path looks like a check\n");
+            out("      no branch on this path looks like a check\n");
         if (d.check)
-            printf("      check: branch at %x\n", d.check);
+            out("      check: branch at %x\n", d.check);
     }
     if (hidden)
-        printf("  ... and %d more, see --all\n", hidden);
+        out("  ... and %d more, see --all\n", hidden);
     size_t behind = 0, unused = 0;
     for (auto &d : r.findings) {
         behind += d.result == Result::CheckFound;
@@ -176,28 +224,28 @@ static void print(FileReport &r, const FileReport *old, bool all) {
     if (r.findings.empty())
         puts(r.verdict == Verdict::Nothing ? "  nothing newer found" : "  undecided");
     else if (!all && (behind || unused))
-        printf("  %zu functions behind a check, %zu without a caller\n", behind, unused);
+        out("  %zu functions behind a check, %zu without a caller\n", behind, unused);
     for (auto &m : r.remarks)
-        printf("  note: %s\n", m.c_str());
+        out("  note: %s\n", m.c_str());
     if (r.named && (r.noCheck || r.undecided))
-        printf("  note: the name says which processor this file is for, so its loader has to check\n");
+        out("  note: the name says which processor this file is for, so its loader has to check\n");
     if (r.listed)
-        printf("  decoded %.1f%% of the listed code, %zu functions", r.decoded, r.functions);
+        out("  decoded %.1f%% of the listed code, %zu functions", r.decoded, r.functions);
     else {
-        printf("  %s", r.x86 ? "32-bit file, " : r.table ? "" : "no unwind table, ");
+        out("  %s", r.x86 ? "32-bit file, " : r.table ? "" : "no unwind table, ");
         if (r.decoded >= 0)
-            printf("decoded %.1f%% of the code sections, ", r.decoded);
-        printf("%zu functions", r.functions);
+            out("decoded %.1f%% of the code sections, ", r.decoded);
+        out("%zu functions", r.functions);
         if (r.x86)
-            printf(", about 1 in 7 alarms in such files is wrong");
+            out(", about 1 in 7 alarms in such files is wrong");
     }
     if (r.unresolved)
-        printf(", %zu with a jump table that could not be followed", r.unresolved);
-    printf("\n");
+        out(", %zu with a jump table that could not be followed", r.unresolved);
+    out("\n");
 }
 
 static int fail(const string &m) {
-    fprintf(stderr, "rsoldcpu: %s\n", m.c_str());
+    show(stderr, "rsoldcpu: " + printable(m) + "\n");
     return 2;
 }
 
@@ -216,8 +264,8 @@ static int run(vector<string> args) {
     }
     if (args[0] == "cpus") {
         for (auto &c : cpus())
-            printf("%-15s %s\n%-15s   %s\n", c.name, c.note, "",
-                   c.has ? isaNames(c.has).c_str() : "nothing newer");
+            out("%-15s %s\n%-15s   %s\n", c.name, c.note, "",
+                c.has ? isaNames(c.has).c_str() : "nothing newer");
         return 0;
     }
     if (args[0] != "check")
@@ -321,20 +369,20 @@ static int run(vector<string> args) {
                 problems++;
         }
     }
-    printf("\nOldest processor: %s. %zu files: %d with code that has no check, %d undecided, %d with checks "
-           "only, "
-           "%d with nothing newer",
-           c->name, now.size(), problems, count[Verdict::Undecided], count[Verdict::Checked],
-           count[Verdict::Nothing]);
+    out("\nOldest processor: %s. %zu files: %d with code that has no check, %d undecided, %d with checks "
+        "only, "
+        "%d with nothing newer",
+        c->name, now.size(), problems, count[Verdict::Undecided], count[Verdict::Checked],
+        count[Verdict::Nothing]);
     if (count[Verdict::NoCaller])
-        printf(", %d where nothing calls the newer code", count[Verdict::NoCaller]);
+        out(", %d where nothing calls the newer code", count[Verdict::NoCaller]);
     if (named)
-        printf(", %d named after a processor and not counted (see --strict)", named);
+        out(", %d named after a processor and not counted (see --strict)", named);
     if (same)
-        printf(", %d as in the previous release", same);
+        out(", %d as in the previous release", same);
     if (unread)
-        printf(", %d not checked", unread);
-    printf(".\n");
+        out(", %d not checked", unread);
+    out(".\n");
     if (problems)
         return 1;
     return lost || unread == (int)now.size() ? 2 : 0;

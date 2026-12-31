@@ -263,6 +263,8 @@ bool Image::load(vector<u8> bytes) {
             return broken("a section behind the 2 GB limit");
         // the padding behind the last section may be missing, its content may not
         const u32 content = x.vsz ? std::min(x.vsz, x.rsz) : x.rsz;
+        if (x.raw && content && u64(x.raw) + content > 0x7fffffff)
+            return broken("a section behind the 2 GB limit");
         cut |= x.raw && content && u64(x.raw) + content > f.size();
         // without a place in the file it has no content, whatever its size says
         x.rsz = x.raw && x.raw < f.size() ? (u32)std::min<u64>(x.rsz, f.size() - x.raw) : 0;

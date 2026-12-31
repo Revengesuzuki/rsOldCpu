@@ -536,8 +536,10 @@ void Walk::pass(u32 t, bool tail) {
     u32 m = 0;
     auto behind = [&](int i, i64 offset) { // CPU information there, behind argument I
         A.spend(5);
-        if (A.argMemory[t].insert(i * 0x100000 + offset).second)
+        if (A.argMemory[t].insert(i * 0x100000 + offset).second) {
+            A.spend(50); // it stays in memory
             A.changed = true;
+        }
     };
     for (int i = 0; i < 4; i++) {
         auto [v, c] = argument(i, tail);
@@ -557,8 +559,9 @@ void Walk::pass(u32 t, bool tail) {
                     behind(i, z);
         }
         if (v.k == 3 && am != A.argMemory.end())
-            for (auto z = am->second.lower_bound(v.v); z != am->second.end() && *z < v.v + 128; ++z)
-                if ((*z >> 20) == (v.v >> 20) && t != f.a && A.argMemory[t].size() < 64)
+            for (auto z = am->second.lower_bound(v.v);
+                 z != am->second.end() && *z < v.v + 128 && t != f.a && A.argMemory[t].size() < 64; ++z)
+                if ((*z >> 20) == (v.v >> 20))
                     behind(i, *z - v.v);
     }
     u32 live = A.liveArguments(A.functions[A.callee(t).index]);

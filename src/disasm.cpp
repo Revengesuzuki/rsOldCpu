@@ -166,6 +166,13 @@ bool Analysis::decode(u32 r, Ins &o) {
 void Analysis::readDirectories() {
     // imports; a damaged table can point at itself, but no file has more entries than it has room for
     size_t entries = 0;
+    u64 names = 0;
+    auto name = [&](u32 r) { // many entries can lead to one long name
+        string s = image.str(r);
+        if ((names += s.size()) > 100000000 + 2 * u64(image.f.size()))
+            throw GaveUp();
+        return s;
+    };
     auto imports = [&](u32 r, bool delay) {
         for (u32 k = 0; r && k < 4000; k++) {
             u32 ilt, nm, iat;
@@ -180,16 +187,17 @@ void Analysis::readDirectories() {
                 if (!image.rd(e + 4, nm) || !image.rd(e + 12, iat) || !image.rd(e + 16, ilt) || !nm)
                     break;
             }
+            const bool other = !systemModule(image.str(nm));
             for (u32 j = 0;; j++) {
                 u64 v;
                 if (!image.pointer(ilt + j * image.step, v) || !v)
                     break;
                 if (++entries > image.f.size() / image.step)
                     return;
-                if (!systemModule(image.str(nm)))
+                if (other)
                     otherModules.insert(iat + j * image.step);
                 imports_[iat + j * image.step] =
-                    (v >> (image.step * 8 - 1)) ? ("#" + std::to_string(v & 0xffff)) : image.str((u32)v + 2);
+                    (v >> (image.step * 8 - 1)) ? ("#" + std::to_string(v & 0xffff)) : name((u32)v + 2);
             }
         }
     };
@@ -207,7 +215,7 @@ void Analysis::readDirectories() {
                 if (!image.rd(an + k * 4, n) || !image.rd(ao + k * 2, o))
                     break;
                 if (image.rd(af + o * 4, a) && here(a))
-                    exports_[a] = image.str(n);
+                    exports_[a] = name(n);
             }
             for (u32 k = 0; k < nf; k++) {
                 u32 a;

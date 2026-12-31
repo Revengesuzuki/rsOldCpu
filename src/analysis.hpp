@@ -238,7 +238,7 @@ struct Analysis {
     bool needsTracking(Fn &f);
     void trackAll();
     bool ownCpuCheck();
-    static i64 constantInCx(const Blk &b, size_t k);
+    i64 constantInCx(const Blk &b, size_t k);
     void raise(u32 t, int level, u32 from);
     void raiseTable(u32 d, int level, u32 from);
     void spreadOnce();

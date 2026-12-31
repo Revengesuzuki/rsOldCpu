@@ -35,7 +35,7 @@ static string hex(u32 v) {
 }
 
 // Names come from the file and are printed, so they must not break lines, control a terminal or stop a
-// program that reads the report as UTF-8
+// program that reads the report as UTF-8. GitHub takes "##[" for a command wherever it stands in a line.
 string printable(string s) {
     for (size_t k = 0; k < s.size();) {
         const u8 c = (u8)s[k];
@@ -47,9 +47,9 @@ string printable(string s) {
             if (good)
                 v = v << 6 | ((u8)s[k + j] & 0x3f);
         }
-        good = good && v >= 32 && (v < 127 || v > 0x9f) &&
-               (more < 2 || v >= (more == 2 ? 0x800u : 0x10000u)) && (v < 0xd800 || v > 0xdfff) &&
-               v <= 0x10ffff;
+        good = good && !(v == '[' && k > 1 && s[k - 1] == '#' && s[k - 2] == '#') && v >= 32 &&
+               (v < 127 || v > 0x9f) && (more < 2 || v >= (more == 2 ? 0x800u : 0x10000u)) &&
+               (v < 0xd800 || v > 0xdfff) && v <= 0x10ffff;
         if (good) {
             k += more + 1;
         } else
@@ -73,7 +73,8 @@ static bool readFile(const std::filesystem::path &path, vector<u8> &out, u64 &si
         in.read((char *)&out[had], (std::streamsize)(to - had));
         return (u64)in.gcount() == to - had;
     };
-    return grow(1 << 20) && grow(Image::contentEnd(out));
+    // no program has content behind 2 GB, and load() refuses a file that says so
+    return grow(1 << 20) && grow(std::min<u64>(Image::contentEnd(out), 0x80000000));
 }
 
 // Is the table of symbols, with the long names behind it, the last thing in a file of SIZE bytes?
