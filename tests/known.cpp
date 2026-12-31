@@ -1,7 +1,8 @@
-// known FILE asks|silent [weak]: the answers for the test programs in fixture/ are known.
+// known FILE asks|silent [weak|lines]: the answers for the test programs in fixture/ are known.
 // weak: "undecided" is accepted too, for compilers whose code hides some of the answers. A wrong answer never
-// is.
+// is. lines: there is a .pdb file with the lines of the sources.
 #include "report.hpp"
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -16,10 +17,72 @@ struct Want {
     u32 notIn = 0;       // none is in this one
 };
 
+static vector<u8> bytesOf(const std::filesystem::path &path) {
+    std::ifstream in(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(in), {}};
+}
+
+static int otherPdb(const std::filesystem::path &program, IsaSet has) {
+    namespace fs = std::filesystem;
+    const fs::path folder = "changed", pdb = fs::path(program).replace_extension(".pdb");
+    fs::create_directories(folder / "elsewhere");
+    const fs::path copy = folder / program.filename(), changed = folder / pdb.filename();
+    fs::copy_file(program, copy, fs::copy_options::overwrite_existing);
+    auto says = [&](const string &text, const fs::path &where = {}) {
+        for (auto &m : checkFile(copy, "test", has, true, where).remarks)
+            if (m.find(text) != string::npos)
+                return true;
+        return false;
+    };
+    const vector<u8> bytes = bytesOf(pdb);
+    auto write = [&](const vector<u8> &b) {
+        std::ofstream(changed, std::ios::binary).write((const char *)b.data(), (std::streamsize)b.size());
+    };
+    int bad = 0;
+    auto want = [&](bool good, const char *what) {
+        if (!good)
+            printf("%s\n", what), bad = 1;
+    };
+    fs::remove(changed);
+    want(says("next to it"), "a missing .pdb file is not named");
+    fs::copy_file(pdb, folder / "elsewhere" / pdb.filename(), fs::copy_options::overwrite_existing);
+    want(!says("next to it", folder / "elsewhere"), "the other folder is not used");
+    // the number of the build is in the program and in the .pdb file
+    Image image;
+    image.load(bytesOf(program));
+    const u8 mark[] = {'R', 'S', 'D', 'S'};
+    auto id = std::search(image.f.begin(), image.f.end(), mark, mark + 4) + 4;
+    auto other = bytes;
+    auto at = std::search(other.begin(), other.end(), id, id + 16);
+    want(at != other.end(), "no number of the build");
+    if (at != other.end())
+        *at ^= 1;
+    write(other);
+    want(says("another build"), "the .pdb file of another build is used");
+    write(bytes);
+    auto odd = image.f; // no text, and on Windows no name of a file
+    odd[size_t(id - image.f.begin()) + 20] = 0xff;
+    std::ofstream(copy, std::ios::binary).write((const char *)odd.data(), (std::streamsize)odd.size());
+    want(checkFile(copy, "test", has, true).verdict == Verdict::Alarm && !says("next to it"),
+         "a name that is no text");
+    fs::copy_file(program, copy, fs::copy_options::overwrite_existing);
+    for (int k = 0; k < 60; k++) {
+        auto b = bytes;
+        for (int z = 0; z < 40; z++)
+            b[size_t(std::rand()) * 7919 % (k % 3 ? b.size() : 4096)] = u8(std::rand());
+        if (k % 5 == 0)
+            b.resize(b.size() / (1 + k));
+        write(b);
+        want(checkFile(copy, "test", has, true).verdict == Verdict::Alarm,
+             "a damaged .pdb file changes a result");
+    }
+    return bad;
+}
+
 int main(int argc, char **argv) {
     if (argc < 3)
         return 2;
-    bool weak = argc > 3;
+    bool weak = argc > 3 && string(argv[3]) == "weak", lines = argc > 3 && string(argv[3]) == "lines";
     bool asks = string(argv[2]) == "asks";
     IsaSet has = findCpu("windows10")->has;
     vector<Want> want;
@@ -71,6 +134,14 @@ int main(int argc, char **argv) {
                                            resultName(d.result));
                                     bad = 1;
                                 }
+                                const Origin &o = d.origin;
+                                if ((w.id != 10 && d.name.find(w.name) == string::npos) ||
+                                    (o.source.empty() ? o.object : o.source).rfind("fast", 0) ||
+                                    (lines && (o.source != "fast.cpp" || (!o.line && w.id != 10)))) {
+                                    printf("%s: named '%s' from '%s' '%s' line %u\n", w.name, d.name.c_str(),
+                                           o.object.c_str(), o.source.c_str(), o.line);
+                                    bad = 1;
+                                }
                                 bool first = !d.maybe.empty() && marked(d.maybe[0].function, w.branch);
                                 bool wrong = false;
                                 for (auto &m : d.maybe)
@@ -120,6 +191,8 @@ int main(int argc, char **argv) {
         if (c.image.load(std::move(copy)))
             c.run();
     }
+    if (lines) // the same with the .pdb file: no crash, and a file of another build is not used
+        bad |= otherPdb(argv[1], has);
     if (!bad)
         printf("%zu known answers\n", want.size());
     return bad;

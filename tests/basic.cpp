@@ -544,6 +544,11 @@ int main() {
         CHECK(r.verdict == Verdict::Undecided && r.findings.empty());
     }
     CHECK(listed({{0x1000, 0x1080}}, {0x06}).verdict == Verdict::Nothing); // some other nonsense
+    // the first bytes of APX in a jump table that was read past its end: behind LOOP, as in Python 3.12, and
+    // in the middle of a JMP
+    CHECK(listed({{0x1000, 0x1080}}, {0xe2, 0x21, 0x01, 0x00, 0xd5, 0x18, 0x01, 0xc8}).verdict ==
+          Verdict::Nothing);
+    CHECK(listed({{0x1000, 0x1080}}, {0x74, 0x01, 0xe9, 0x62, 0xfc, 0xff, 0xff}).verdict == Verdict::Nothing);
 
     // 64 functions in a table call the same one. The report has to show the way through the last of them, and
     // not through whichever one the compiler's hash table has at the end.

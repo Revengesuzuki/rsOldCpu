@@ -51,10 +51,14 @@ if(WIN32)
     add_executable(${p} fixture/${p}.cpp fixture/fast.cpp)
     if(MSVC)
       set_source_files_properties(fixture/fast.cpp PROPERTIES COMPILE_OPTIONS "/O2;/arch:AVX2")
+      # with a .pdb file, and apart from that as in a release
+      target_compile_options(${p} PRIVATE /Zi)
+      target_link_options(${p} PRIVATE /DEBUG /INCREMENTAL:NO /OPT:REF /OPT:ICF)
+      set(lines lines)
     else()
       set_source_files_properties(fixture/fast.cpp PROPERTIES COMPILE_OPTIONS "-O3;-mavx2")
     endif()
-    add_test(NAME ${p} COMMAND known $<TARGET_FILE:${p}> ${p})
+    add_test(NAME ${p} COMMAND known $<TARGET_FILE:${p}> ${p} ${lines})
     # the program itself must find the same problem in the test program
     add_test(NAME ${p}_exit COMMAND rsoldcpu check --x86 $<TARGET_FILE:${p}>)
     set_tests_properties(${p}_exit PROPERTIES WILL_FAIL TRUE)
@@ -75,7 +79,7 @@ function(fixtures tag weak)
     set(out ${CMAKE_CURRENT_BINARY_DIR}/${tag}_${p})
     add_custom_command(OUTPUT ${out}.exe
       COMMAND ${ARGN} -O3 -mavx2 -c ${fixture}/fast.cpp -o ${out}_fast.o
-      COMMAND ${ARGN} -O2 -static ${fixture}/${p}.cpp ${out}_fast.o -o ${out}.exe
+      COMMAND ${ARGN} -O2 -static ${fixture}/${p}.cpp ${out}_fast.o ${link} -o ${out}.exe
       DEPENDS ${fixture}/${p}.cpp ${fixture}/fast.cpp ${fixture}/common.h)
     add_custom_target(${tag}_${p} ALL DEPENDS ${out}.exe)
     add_test(NAME ${tag}_${p} COMMAND known ${out}.exe ${p} ${weak})
@@ -110,6 +114,12 @@ if(MINGW)
   endif()
   if(CLANG)
     fixtures(clang weak ${CLANG} --target=x86_64-w64-mingw32)
+    find_program(LLD ld.lld)
+    if(LLD) # Clang can write a .pdb file as well
+      set(link -fuse-ld=lld -Wl,--pdb=)
+      fixtures(pdb lines ${CLANG} --target=x86_64-w64-mingw32 -g -gcodeview)
+      set(link "")
+    endif()
   endif()
   find_program(MINGW32 i686-w64-mingw32-g++)
   if(MINGW32)
