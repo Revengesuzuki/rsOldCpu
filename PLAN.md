@@ -249,6 +249,8 @@ The small test program with known answers now gives the expected result for all 
 - Code that only runs after an exception, such as a `catch` block, is not read in programs from GCC, Clang and Rust. The way there is in the exception tables, which the program does not follow. A test program with AVX2 in a `catch` block passes with "nothing newer found". Found on 31 December. Reading that code would change the rules, so it stays and the README says it.
 - Entries of the unwind table can lie inside of each other. Two of 4,393 files have such a table, and there a part of the code is not read. The function limits belong to rule 1, so only the share in the report was corrected.
 - The older compilers of Intel put the cases of a `switch` into a table of one or two bytes for each. The program does not follow such tables. In one package built that way 336 libraries have between 37% and 84% of their code read. Found on 31 December. Following them would change the rules, so it stays.
+- Tables of function pointers count only outside of code sections. When the linker has put the data into the code section (`/MERGE:.data=.text`), the functions in such a table come out as "no caller found". In a program without a relocation table (`/FIXED`) a function that is in such a table and has no entry in the unwind table is not found at all. Both were shown on 31 December with the test programs, linked by LLD in these ways. The rules are frozen, so it stays and the README says it.
+- Large programs written in OCaml can be "not checked" because their functions overlap too much. Their tables for the garbage collector hold the address behind every call, and each one looks like the start of a function. Of three such programs in the eighth and ninth round two were like that.
 - A file name with "avx" inside of a word, such as `NavXml.dll`, counts as named after a processor, so an alarm in it is only mentioned without `--strict`. Found on 31 December by reading the code, no such file was seen. Rule 14 is frozen, so it stays.
 - The compiler runtime is recognised by six fingerprints taken from these files. Other compiler versions need their own.
 
@@ -647,6 +649,22 @@ All of them went through the whole report with `--x86` and `--all`, before and a
 
 No alarm rule changed. The round was not clean. The eight rounds found 7, 9, 8, 7, 8, 4, 1 and 5 faults in the program.
 
+### Ninth round: 0.1.7 on new kinds of programs, and very large files
+
+One finding in the program and three gaps in the README.
+
+| Finding in 0.1.7 | Now |
+|---|---|
+| A library of 406 MB took more than nine minutes, and a program of 34 MB built with GHC 79 seconds. For each jump table the program went through all tables found so far to see where the next one begins. | It looks up the next one directly. The library takes 2 minutes 42 seconds, the program 2 seconds. The tests, one of them with 60,000 jump tables, take 26 seconds with the old code and less than 2 with the new one. |
+
+The README did not say that functions behind pointers can be missed without a relocation table, that pointer tables inside of a code section are not followed, and that some OCaml programs are not checked.
+
+The files are 15,088 different Windows files: Octave, Emacs 26 and 30, the Tor browser, Erlang 17 and 23, Rust 1.0 and 1.90, Node.js 0.10 to 24, Python 2.7, 3.5, 3.14 and 3.16, Krita with its debug files, digiKam, LabPlot, GCompris, Qt Creator, MuseScore, OpenOffice, Deluge, the Gecko and Mono packages of Wine, packages from npm (programs of Bun, Deno, Dart, GraalVM, OCaml, Elm and others), 90 from PyPI, 63 from NuGet with .NET compiled ahead and C++/CLI, and 17 programs built with Cosmopolitan that run on several systems. Nothing downloaded was run. 4,670 were not checked, nearly all of them .NET. None was called damaged. 46 have an alarm.
+
+8,767 of the files went through the whole report with `--x86` and `--all`, with 0.1.7 and with the change. The reports are the same line by line. 900 damaged copies of six files ran under the address and undefined behaviour sanitizers without a crash, once as they are and once with `--x86`. The two test programs were linked by LLD in 20 more ways: merged sections, other alignments, as a driver, as an EFI program, without relocations. The gaps above came from there.
+
+No alarm rule changed. The round was not clean. The nine rounds found 7, 9, 8, 7, 8, 4, 1, 5 and 1 faults in the program.
+
 ### Speed
 
 `perf` showed two causes. The search for blocks behind a check began anew for each block, and names of called functions were looked up at every call. Now a block that is settled ends the search, and the names are kept. No result changes: apart from the texts in the table above the reports on the 2,066 files and on 150 packages of the fifth measurement are the same, line by line.
@@ -710,6 +728,8 @@ Release 0.1.5 has the fixes of the third round. All known answers and the tests 
 Release 0.1.6 has the fixes of the fourth round. All known answers and the new tests pass with Visual C++, as x64 and as 32-bit programs, among them the one for a junction (2 minutes 23 seconds for the Windows job).
 
 Release 0.1.7 has the fixes of the fifth to the eighth round. All known answers and the new tests pass with Visual C++, as x64 and as 32-bit programs (1 minute 34 seconds for the Windows job on 31 December).
+
+Version 0.1.8 has the fix of the ninth round and is not released yet.
 
 The sources are formatted with clang-format 18 and the settings in `.clang-format`.
 

@@ -4,7 +4,7 @@ Does your Windows release still start on the oldest processor you promise?
 
 A build can pick up newer CPU instructions without anyone deciding it: a compiler flag, a library update, a build machine that tunes for itself. The program then dies with "illegal instruction" on older machines and works on yours. rsOldCpu reads the finished `.exe` and `.dll` files, lists functions that need a newer processor, and says whether a CPU check stands in front of them. It never runs the files.
 
-Status: version 0.1.7 is the current release. What comes next is in [PLAN.md](PLAN.md).
+Status: version 0.1.7 is the current release. This page describes the sources, which have one more fix, for the speed with large files. What comes next is in [PLAN.md](PLAN.md).
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/how-light.webp"><img width="100%" src="docs/images/art/how-dark.webp" alt="Three steps. Name the oldest processor you promise. The finished files are read, never run. Functions that need a newer one are listed."></picture>
 
@@ -45,7 +45,7 @@ Addresses are relative to the start of the image, in hexadecimal. In a folder th
 | `--all` | Lists everything. |
 | `--strict` | Files named after a processor count too. Normally their loader does the check, so they are only mentioned. `codec-avx2.dll` is such a name, and so is every file or folder that ends in `_v2`, `_v3` or `_v4`. |
 | `--x86` | Checks 32-bit files too. The rules for them missed their accuracy target: 5 of 34 packages with an alarm were wrong. |
-| `--jobs N` | Files checked at the same time, default 2. Most files take less than a second. A 31 MB program took 25 seconds, and a 290 MB library 85 seconds and 3.6 GB of memory. |
+| `--jobs N` | Files checked at the same time, default 2. Most files take less than a second. A 31 MB program took 25 seconds, a 290 MB library 85 seconds and 3.6 GB of memory, and one of 406 MB less than 3 minutes and 6.2 GB. |
 
 | Exit code | Meaning |
 |---|---|
@@ -87,6 +87,7 @@ The rules were frozen and then measured on 1,459 packages that nobody had looked
 - The branches named for an undecided result are a place to start reading. In 25 results that were read, 8 named the real check.
 - It misses problems. "check found" was read for 30 files of an early sample, 28 were right and 2 could not be settled.
 - It reads the code it can follow from the start, the exports and the unwind table. The line with "decoded" says how much of the code in the unwind table that was, or of the code sections when there is no table or a large part of them was not read. In most files it is more than 85%, and below 70% a note says so. Newer instructions in the rest are not noticed. Hand-written assembly is often in no table.
+- A function that is only reached through a pointer is missed when the program has no relocation table and the function is not in the unwind table. Programs linked with `/FIXED` are like that. Tables of pointers inside of the code section, as after `/MERGE:.data=.text`, are not followed, so their functions come out as "no caller found".
 - In programs from GCC, Clang and Rust, code that only runs after an exception, such as a `catch` block, belongs to that rest.
 - APX instructions cannot be read. A program built with them is "undecided", and a note names APX. A single function with APX in a large program can be missed.
 - A check for the wrong feature, such as testing SSE4.1 and then using AVX, counts as a check.
@@ -98,7 +99,7 @@ The rules were frozen and then measured on 1,459 packages that nobody had looked
 - Drivers and EFI programs are read like other files. None of the 208 that were tried raised an alarm, so how often one would be wrong is not known. A driver that asks with `ExIsProcessorFeaturePresent` gets a wrong one.
 - An installer is checked as the program it is. What it unpacks is not looked at.
 - Pentium and Celeron models often lack AVX although their family has it. Choose `nehalem` or `westmere` for those.
-- 32-bit, ARM64, ARM64EC, .NET and packed files (UPX, Petite, VMProtect and others of their kind) are reported as not checked. So are files where most of the code cannot be found, which happens without a complete unwind table. Programs built with Go 1.3, 1.6, 1.8 and 1.9 and many EFI programs were like that. A few large files are not checked because their functions overlap too much, such as the compilers of GCC 16.
+- 32-bit, ARM64, ARM64EC, .NET and packed files (UPX, Petite, VMProtect and others of their kind) are reported as not checked. So are files where most of the code cannot be found, which happens without a complete unwind table. Programs built with Go 1.3, 1.6, 1.8 and 1.9 and many EFI programs were like that. A few large files are not checked because their functions overlap too much, such as the compilers of GCC 16 and some programs written in OCaml.
 
 The rules are described in [docs/rules.md](docs/rules.md).
 
