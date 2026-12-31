@@ -587,6 +587,7 @@ int main() {
     // broken or overlong UTF-8, a control character with two bytes, half a pair, too large
     CHECK(printable("\xab \xc3 \xc0\xaf \xc2\x9b") == "? ? ?? ??");
     CHECK(printable("\xed\xa0\x80 \xe2\x82") == "??? ??" && printable("\xf4\x90\x80\x80") == "????");
+    CHECK(printable("a##[error]b") == "a##?error]b" && printable("#[a] [#") == "#[a] [#");
     CHECK(printable("\xe2\x82\xac \xf0\x9f\x98\x80") == "\xe2\x82\xac \xf0\x9f\x98\x80");
 
     if (!bad)

@@ -544,6 +544,138 @@ int main(int argc, char **argv) {
         check(program(parts, {{5, relocations, (u32)r.size()}}, true), true);
         CHECK(seconds < 3);
     }
+    { // one block with 60,000 questions to Windows about the processor
+        const u32 count = 60000, data = first + page(6 * count + 1);
+        Bytes c, d(0x1000);
+        for (u32 k = 0; k < count; k++) {
+            put(c, {0xff, 0x15}); // call [IsProcessorFeaturePresent]
+            put(c, data - (first + 6 * k + 6));
+        }
+        put(c, {0xc3});
+        auto word = [&](size_t o, u32 v) { memcpy(&d[o], &v, 4); };
+        word(0, data + 0x100);
+        word(0x80 + 12, data + 0x200);
+        word(0x80 + 16, data);
+        strcpy((char *)&d[0x102], "IsProcessorFeaturePresent");
+        strcpy((char *)&d[0x200], "KERNEL32.dll");
+        check(listed({{first, code, &c}, {data, writable, &d}}, {{first, first + (u32)c.size()}},
+                     {{1, data + 0x80, 40}}));
+        CHECK(seconds < 5);
+    }
+    { // a loop with 20,000 calls that pass on what 128 places on the stack say about the processor
+        const u32 count = 20000;
+        Bytes c{0x48, 0x81, 0xec, 0, 0, 0x10, 0, 0x0f, 0xa2}; // sub rsp, 0x100000; cpuid
+        auto call = [&](u32 to) {
+            put(c, {0xe8});
+            put(c, to - (first + (u32)c.size() + 4));
+        };
+        auto stack = [&](int op, u32 at) { // mov [rsp + at], eax and back, or AL
+            put(c, {op, 0x84, 0x24});
+            put(c, at);
+        };
+        for (u32 k = 0; k < 128; k++)
+            stack(0x88, k);
+        put(c, {0x4c, 0x8d, 0x04, 0x24, 0x4c, 0x8d, 0x0c, 0x24}); // lea r8, [rsp]; lea r9, [rsp]
+        const u32 middle = first + (u32)c.size() + 6;
+        call(middle);
+        put(c, {0xc3, 0x0f, 0xa2});
+        stack(0x89, 0x1000);
+        const u32 loop = first + (u32)c.size(), steps = 200, last = loop + 5 * count + 6 + 14 * steps + 6;
+        for (u32 k = 0; k < count; k++)
+            call(last);
+        put(c, {0x0f, 0x84}); // jz to the RET
+        put(c, last - 1 - (first + (u32)c.size() + 4));
+        for (u32 k = steps; k > 0; k--) { // each round moves it one place further
+            stack(0x8b, 0x1000 + 8 * (k - 1));
+            stack(0x89, 0x1000 + 8 * k);
+        }
+        put(c, {0xe9});
+        put(c, loop - (first + (u32)c.size() + 4));
+        put(c, {0xc3, 0xc3});
+        check(listed({{first, code, &c}}, {{first, middle}, {middle, last}, {last, last + 1}}));
+        CHECK(seconds < 5);
+    }
+    { // 50,000 functions that get four addresses of 128 such places: 1.2 GB
+        const u32 count = 50000;
+        Bytes c{0x48, 0x81, 0xec, 0, 0, 0x10, 0, 0x0f, 0xa2};
+        for (u32 k = 0; k < 128; k++) {
+            put(c, {0x88, 0x84, 0x24});
+            put(c, k);
+        }
+        put(c,
+            {0x48, 0x8d, 0x0c, 0x24, 0x48, 0x8d, 0x14, 0x24, 0x4c, 0x8d, 0x04, 0x24, 0x4c, 0x8d, 0x0c, 0x24});
+        const u32 last = first + (u32)c.size() + 5 * count + 1;
+        vector<std::pair<u32, u32>> all{{first, last}};
+        for (u32 k = 0; k < count; k++) {
+            put(c, {0xe8});
+            put(c, last + k - (first + (u32)c.size() + 4));
+            all.push_back({last + k, last + k + 1});
+        }
+        c.resize(c.size() + 1 + count, 0xc3);
+        CHECK(check(listed({{first, code, &c}}, all)).why.find("takes too long") != string::npos);
+        CHECK(seconds < 7);
+    }
+    for (bool gnu : {false, true}) { // 1,000 pointers in a list of start-up code, all into one function
+        const u32 count = 100000, start = first + 24, data = first + page(2 * count + 25);
+        const u32 pointers = 1000, relocations = data + page(8 * pointers + 24);
+        Bytes c, d(8, u8(gnu ? 0xff : 0)), r;
+        auto rel = [&](u32 to) { put(c, to - (first + (u32)c.size() + 4)); };
+        put(c, {0x48, 0x8d, 0x0d}); // lea rcx, [list]; lea rdx, [its end]; call
+        rel(data);
+        put(c, {0x48, 0x8d, 0x15});
+        rel(data + 8 * pointers + 8);
+        put(c, {0xe8});
+        rel(start - 1);
+        put(c, {0xc3, 0xcc, 0xcc, 0xcc, 0xc3});
+        for (u32 k = 0; k < count; k++)
+            put(c, {0x31, 0xc0});
+        put(c, {0xc3});
+        for (u32 k = 0; k < pointers; k++) {
+            put(d, u32(base) + start + 2 * k);
+            put(d, u32(base >> 32));
+        }
+        d.resize(d.size() + 8);
+        d.resize(d.size() + 8, 0xff);
+        for (u32 from = 0; from < d.size(); from += 0x1000) {
+            put(r, data + from);
+            put(r, 8 + 2 * 512);
+            for (u32 o = 0; o < 0x1000; o += 8) {
+                const bool used = from + o >= 8 && from + o < 8 + 8 * pointers;
+                put(r, {used ? int(o & 255) : 0, used ? int(0xa0 | o >> 8) : 0});
+            }
+        }
+        auto report = check(listed({{first, code, &c}, {data, writable, &d}, {relocations, constant, &r}},
+                                   {{first, start - 1}, {start - 1, start}, {start, first + (u32)c.size()}},
+                                   {{5, relocations, (u32)r.size()}}));
+        CHECK(report.why.find("overlap too much") != string::npos);
+        CHECK(seconds < 4);
+    }
+    { // a section that says it lies 4 GB into the file: a file with a hole of that size was read into memory
+        const Bytes c{0xc3};
+        Bytes f = program({{first, code, &c}}, {});
+        const u32 place = 0xfffffe00;
+        memcpy(&f[0x58 + 240 + 20], &place, 4);
+        CHECK(check(f).why.find("behind the 2 GB limit") != string::npos);
+    }
+    { // 1,000,000 imports with one name of 299 letters
+        const Bytes c{0xc3};
+        Bytes d(0x1000);
+        const u32 data = first + 0x1000;
+        auto word = [&](size_t o, u32 v) { memcpy(&d[o], &v, 4); };
+        word(0, data + 0x1000);
+        word(12, data + 0x100);
+        word(16, data + 0x1000);
+        strcpy((char *)&d[0x100], "other.dll");
+        std::fill_n(&d[0x202], 299, u8('a'));
+        for (u32 k = 0; k < 1000000; k++) {
+            put(d, data + 0x200);
+            put(d, 0);
+        }
+        d.resize(d.size() + 8);
+        CHECK(check(program({{first, code, &c}, {data, writable, &d}}, {{1, data, 40}}))
+                  .why.find("takes too long") != string::npos);
+        CHECK(seconds < 2);
+    }
 
     if (!bad)
         puts("ok");
