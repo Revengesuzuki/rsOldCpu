@@ -2,7 +2,7 @@
 // processor, and its instructions that the old processor lacks, get a breakpoint in memory before any of its
 // code runs. Its files do not change.
 #include "run.hpp"
-#ifdef _WIN32
+#if defined _M_X64 || (defined _WIN32 && defined __x86_64__)
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -378,6 +378,6 @@ int runAs(const Run &run, const std::function<void(const string &)> &tell,
 #else
 int runAs(const Run &, const std::function<void(const std::string &)> &,
           const std::function<int(const std::string &)> &wrong) {
-    return wrong("'run' works on Windows only");
+    return wrong("'run' works on Windows only, with the 64-bit program");
 }
 #endif
