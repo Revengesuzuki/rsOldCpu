@@ -38,8 +38,9 @@ jobs:
             Set-Content "my project\$name" "not a program"
           }
           Get-ChildItem "my project" -Recurse -File | ForEach-Object { $_.IsReadOnly = $true }
-          foreach ($name in "USERPROFILE", "APPDATA", "LOCALAPPDATA") { Set-Item "env:$name" (Resolve-Path home) }
-          foreach ($name in "TEMP", "TMP") { Set-Item "env:$name" (Resolve-Path temporary) }
+          $places = $places | ForEach-Object { (Resolve-Path $_).Path }
+          $folders = @{ USERPROFILE = $places[2]; APPDATA = $places[2]; LOCALAPPDATA = $places[2]
+                        TEMP = $places[3]; TMP = $places[3] }
           function Snapshot {
             Get-ChildItem $places -Recurse -Force | Sort-Object FullName | ForEach-Object {
               $hash = if (!$_.PSIsContainer) { (Get-FileHash -LiteralPath $_.FullName).Hash }
@@ -48,17 +49,18 @@ jobs:
           }
           $before = Snapshot
           Push-Location "my project"
-          & $tool check . --old ..\outside --strict --all
-          $code = $LASTEXITCODE
+          $run = @{ FilePath = $tool; Environment = $folders; PassThru = $true; NoNewWindow = $true }
+          $code = (Start-Process @run -Wait -ArgumentList "check . --old ..\outside --strict --all").ExitCode
           # and when it is stopped in the middle
-          $stopped = Start-Process $tool "check ." -PassThru -WindowStyle Hidden
+          $stopped = Start-Process @run -ArgumentList "check ."
           Start-Sleep -Milliseconds 50
           Stop-Process $stopped -Force -ErrorAction SilentlyContinue
           Pop-Location
           Start-Sleep 1
           if ($code -ne 1) { throw "exit code $code" } # app.exe has a problem
           if (Get-Process rsoldcpu -ErrorAction SilentlyContinue) { throw "still running" }
-          if (Compare-Object $before (Snapshot)) { throw "something has changed" }
+          $changed = Compare-Object $before (Snapshot)
+          if ($changed) { $changed | Format-List; throw "something has changed" }
           "$($before.Count) files and folders are as they were"
           exit 0 # not the code of the program
       # it cannot open a connection without the library for that
