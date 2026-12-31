@@ -57,6 +57,24 @@ struct Break {
     const Module *module = nullptr; // null: a function of Windows that tells about the processor
     u32 rva = 0;
     Stop stop{};
+    enum Tells : u8 { Feature, State, SomeState } tells = Feature; // what that function tells
+    u64 back = 0;                                                  // a RET instruction near it
+};
+
+// CPUID also tells which processor of the computer it runs on, so this program has to ask where the watched
+// thread runs
+struct Where {
+    GROUP_AFFINITY own{};
+    bool moved = false;
+    explicit Where(HANDLE thread) {
+        GROUP_AFFINITY there{};
+        moved = GetThreadGroupAffinity(thread, &there) &&
+                SetThreadGroupAffinity(GetCurrentThread(), &there, &own);
+    }
+    ~Where() {
+        if (moved)
+            SetThreadGroupAffinity(GetCurrentThread(), &own, nullptr);
+    }
 };
 
 struct Watched { // a process
@@ -76,7 +94,7 @@ class Watch {
         __cpuidex(id, 0, 0);
         answers.maker = (u32)id[1];
         wchar_t folder[MAX_PATH + 1]{};
-        GetWindowsDirectoryW(folder, MAX_PATH);
+        GetSystemWindowsDirectoryW(folder, MAX_PATH);
         windows = lower(folder);
         // these have the same places in every process until the next start of Windows
         for (const wchar_t *file : {L"kernelbase.dll", L"kernel32.dll", L"ntdll.dll"})
@@ -84,8 +102,19 @@ class Watch {
                 for (const char *name : {"IsProcessorFeaturePresent", "RtlIsProcessorFeaturePresent",
                                          "GetEnabledXStateFeatures", "RtlGetEnabledExtendedFeatures"}) {
                     const u64 at = (u64)GetProcAddress(m, name);
-                    if (at > (u64)m && at - (u64)m < 0x4000000 && owner(at) == m)
-                        functions[file].push_back({u32(at - (u64)m), strstr(name, "Processor") != nullptr});
+                    if (at <= (u64)m || at - (u64)m >= 0x4000000 || owner(at) != m)
+                        continue;
+                    MEMORY_BASIC_INFORMATION code{};
+                    VirtualQuery((void *)at, &code, sizeof code);
+                    const u64 end = (u64)code.BaseAddress + code.RegionSize;
+                    u64 back = at + 1; // the first byte gets the breakpoint
+                    while (back < end && *(const u8 *)back != 0xc3)
+                        back++;
+                    if (back < end)
+                        functions[file].push_back({u32(at - (u64)m), u32(back - (u64)m),
+                                                   strstr(name, "Processor")  ? Break::Feature
+                                                   : strstr(name, "Extended") ? Break::SomeState
+                                                                              : Break::State});
                 }
     }
     int loop(DWORD first);
@@ -96,16 +125,17 @@ class Watch {
     Answers answers;
     std::wstring windows;
     struct Function {
-        u32 rva;
-        bool feature; // else it tells about the state that is saved
+        u32 rva, back;
+        Break::Tells tells;
     };
     std::map<std::wstring, vector<Function>> functions;
     std::map<DWORD, Watched> processes;
-    std::map<std::wstring, std::shared_ptr<const Module>> modules;
+    std::map<std::pair<std::wstring, u64>, std::shared_ptr<const Module>> modules;
     std::set<std::pair<const Module *, u32>> seen; // functions that are in the report
 
     static std::wstring lower(std::wstring s) {
-        CharLowerBuffW(s.data(), (DWORD)s.size());
+        LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_LOWERCASE, s.data(), (int)s.size(), s.data(),
+                      (int)s.size(), nullptr, nullptr, 0);
         return s;
     }
     static HMODULE owner(u64 at) {
@@ -126,15 +156,17 @@ class Watch {
         return good;
     }
     void load(Watched &p, HANDLE file, u64 base);
-    void set(Watched &p, u64 at, Break b);
+    bool set(Watched &p, u64 at, Break b);
     bool hit(Watched &p, HANDLE thread, u64 at, bool &stop);
     void report(Watched &p, const Break &b, const CONTEXT &c);
 };
 
-void Watch::set(Watched &p, u64 at, Break b) {
+bool Watch::set(Watched &p, u64 at, Break b) {
     SIZE_T n = 0;
-    if (ReadProcessMemory(p.handle, (void *)at, &b.byte, 1, &n) && n == 1 && poke(p.handle, at, 0xcc))
-        p.breaks[at] = b;
+    if (!ReadProcessMemory(p.handle, (void *)at, &b.byte, 1, &n) || n != 1 || !poke(p.handle, at, 0xcc))
+        return false;
+    p.breaks[at] = b;
+    return true;
 }
 
 void Watch::load(Watched &p, HANDLE file, u64 base) {
@@ -151,13 +183,34 @@ void Watch::load(Watched &p, HANDLE file, u64 base) {
     l = {base, nullptr, narrow(path.substr(path.find_last_of(L'\\') + 1))};
     if (key.empty())
         return;
-    // Wine has its own files for these three in another folder
+    // Wine has its own files for these three in another folder, and a program can have a copy of one, even of
+    // another version. So the code has to be the same as in this program.
+    size_t missed = 0;
+    bool same = false;
     if (const auto f = functions.find(name); f != functions.end())
-        for (auto &x : f->second)
-            set(p, base + x.rva, {0, true, nullptr, x.feature, {}});
-    if (key.rfind(windows + L"\\", 0) == 0 || functions.count(name))
+        for (auto &x : f->second) {
+            const u64 at = base + x.rva, back = base + x.back;
+            const u8 *mine = (const u8 *)GetModuleHandleW(name.c_str());
+            u8 is[8]{}, ret = 0;
+            SIZE_T n = 0;
+            same = ReadProcessMemory(p.handle, (void *)at, is, sizeof is, &n) && n == sizeof is &&
+                   !memcmp(is, mine + x.rva, sizeof is) &&
+                   ReadProcessMemory(p.handle, (void *)back, &ret, 1, &n) && ret == 0xc3;
+            missed += !same || !set(p, at, {0, true, nullptr, x.rva, {}, x.tells, back});
+        }
+    const bool own = key.rfind(windows + L"\\", 0) == 0;
+    if (missed && (same || own))
+        tell("note: " + printable(l.name) + " cannot be watched and gives the answers of this computer\n");
+    if (same || own)
         return;
-    auto &m = modules[key];
+    missed = 0;
+    // a program can put another file in the place of one that it has given back
+    BY_HANDLE_FILE_INFORMATION info{};
+    GetFileInformationByHandle(file, &info);
+    const std::pair version(key + L"|" + std::to_wstring(info.nFileSizeLow),
+                            u64(info.ftLastWriteTime.dwHighDateTime) << 32 |
+                                info.ftLastWriteTime.dwLowDateTime);
+    auto &m = modules[version];
     if (!m) {
         std::error_code e;
         if (const auto size = fs::file_size(path, e); !e && size > 20000000)
@@ -178,10 +231,13 @@ void Watch::load(Watched &p, HANDLE file, u64 base) {
         const u8 *want = m->image.at(rva, stop.length);
         u8 is[16]{};
         SIZE_T n = 0;
-        if (want && stop.length <= 16 &&
-            ReadProcessMemory(p.handle, (void *)(base + rva), is, stop.length, &n) && !memcmp(want, is, 2))
-            set(p, base + rva, {0, true, m.get(), rva, stop});
+        if (!want || stop.length > 16 ||
+            !ReadProcessMemory(p.handle, (void *)(base + rva), is, stop.length, &n) || memcmp(want, is, 2) ||
+            !set(p, base + rva, {0, true, m.get(), rva, stop}))
+            missed++;
     }
+    if (missed)
+        tell("note: " + std::to_string(missed) + " places in " + printable(l.name) + " cannot be watched\n");
 }
 
 void Watch::report(Watched &p, const Break &b, const CONTEXT &c) {
@@ -227,22 +283,22 @@ bool Watch::hit(Watched &p, HANDLE thread, u64 at, bool &stop) {
         return false;
     Break &b = it->second;
     CONTEXT c{};
-    c.ContextFlags = CONTEXT_FULL;
+    c.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
     if (!GetThreadContext(thread, &c))
         return false;
     c.Rip = at;
     if (!b.on) { // another thread came here at the same time
     } else if (!b.module) {
-        const int known = b.rva ? answers.feature((u32)c.Rcx) : -1;
-        const u64 real = b.rva ? IsProcessorFeaturePresent((u32)c.Rcx) : GetEnabledXStateFeatures();
-        c.Rax = !b.rva ? answers.state(real) : known < 0 ? real : u64(known && real);
-        u64 back = 0;
-        SIZE_T n = 0;
-        if (!ReadProcessMemory(p.handle, (void *)c.Rsp, &back, 8, &n))
-            return false;
-        c.Rip = back;
-        c.Rsp += 8;
+        if (b.tells == Break::Feature) {
+            const int known = answers.feature((u32)c.Rcx);
+            const bool real = IsProcessorFeaturePresent((u32)c.Rcx);
+            c.Rax = real && known;
+        } else
+            c.Rax = answers.state(GetEnabledXStateFeatures()) & (b.tells == Break::State ? ~u64(0) : c.Rcx);
+        // To its caller through a RET of its own. A shadow stack, which some processors keep, stays right.
+        c.Rip = b.back;
     } else if (b.stop.kind == Stop::Cpuid) {
+        const Where where(thread);
         u32 r[4];
         __cpuidex((int *)r, (int)c.Rax, (int)c.Rcx);
         answers.cpuid((u32)c.Rax, (u32)c.Rcx, r);
@@ -255,8 +311,8 @@ bool Watch::hit(Watched &p, HANDLE thread, u64 at, bool &stop) {
     } else {
         report(p, b, c);
         stop = !run.all;
-        if (stop)
-            return true;
+        if (stop) // the place itself, until the process has ended
+            return SetThreadContext(thread, &c), true;
         // each function is listed once
         const u32 owner = b.module->owner(b.rva);
         const Module *module = b.module;
@@ -274,8 +330,10 @@ bool Watch::hit(Watched &p, HANDLE thread, u64 at, bool &stop) {
 int Watch::loop(DWORD first) {
     DWORD code = 0;
     bool stop = false;
-    for (DEBUG_EVENT e; !stop && WaitForDebugEvent(&e, INFINITE);) {
+    // after a stop until all processes have ended, or for 10 seconds
+    for (DEBUG_EVENT e; WaitForDebugEvent(&e, stop ? 10000 : INFINITE);) {
         DWORD answer = DBG_CONTINUE;
+        const bool over = stop;
         Watched &p = processes[e.dwProcessId];
         switch (e.dwDebugEventCode) {
         case CREATE_PROCESS_DEBUG_EVENT:
@@ -315,9 +373,19 @@ int Watch::loop(DWORD first) {
         case EXCEPTION_DEBUG_EVENT: {
             const auto &x = e.u.Exception.ExceptionRecord;
             answer = DBG_EXCEPTION_NOT_HANDLED;
-            if (x.ExceptionCode == EXCEPTION_BREAKPOINT &&
-                (hit(p, p.threads[e.dwThreadId], (u64)x.ExceptionAddress, stop) ||
-                 !std::exchange(p.started, true)))
+            if (over && x.ExceptionCode == EXCEPTION_BREAKPOINT) {
+                // another thread came to a breakpoint too, and waits there for the end
+                CONTEXT c{};
+                c.ContextFlags = CONTEXT_CONTROL;
+                const HANDLE thread = p.threads[e.dwThreadId];
+                if (GetThreadContext(thread, &c)) {
+                    c.Rip = (u64)x.ExceptionAddress;
+                    SetThreadContext(thread, &c);
+                }
+                answer = DBG_CONTINUE;
+            } else if (x.ExceptionCode == EXCEPTION_BREAKPOINT &&
+                       (hit(p, p.threads[e.dwThreadId], (u64)x.ExceptionAddress, stop) ||
+                        !std::exchange(p.started, true)))
                 answer = DBG_CONTINUE;
             break;
         }
@@ -325,6 +393,9 @@ int Watch::loop(DWORD first) {
             if (e.dwProcessId == first)
                 code = e.u.ExitProcess.dwExitCode;
             processes.erase(e.dwProcessId);
+            if (e.dwProcessId == first && !stop && !processes.empty())
+                tell("note: the program has ended, but not " + std::to_string(processes.size()) +
+                     " that it started, and this waits for them\n");
             break;
         }
         if (stop)
@@ -335,6 +406,11 @@ int Watch::loop(DWORD first) {
             break;
     }
     const string cpu = run.cpu->name;
+    if (!stop && !processes.empty()) {
+        tell("\nWindows does not say any more what the program does, error " +
+             std::to_string(GetLastError()) + "\n");
+        return 2;
+    }
     if (stop)
         tell("\nThe program would end here on " + cpu + ". It was stopped.\n");
     else if (!seen.empty())
@@ -343,7 +419,7 @@ int Watch::loop(DWORD first) {
     else {
         char text[20];
         snprintf(text, sizeof text, code > 0xffff ? "%x" : "%u", (unsigned)code);
-        tell("\nThe program ran to its end with exit code " + string(text) + " and used nothing that " + cpu +
+        tell("\nThe program ended with exit code " + string(text) + " and used nothing that " + cpu +
              " lacks. Only what this run reached was tried.\n");
     }
     return stop || !seen.empty() ? 1 : code ? 2 : 0;
