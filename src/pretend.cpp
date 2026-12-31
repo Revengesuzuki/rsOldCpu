@@ -183,6 +183,19 @@ Module::Module(const Place &place, const string &n, IsaSet has, const std::files
     }
     for (auto &p : a.pdata)
         starts.push_back(p.first);
+    // the unwind table leads from the parts of a function to its beginning
+    for (u32 k = 0; k < a.image.dir[3][1] / 12; k++) {
+        u32 entry[3], first = 0;
+        if (!a.image.rd(a.image.dir[3][0] + 12 * k, entry))
+            break;
+        first = entry[0];
+        u8 head[4];
+        for (int links = 0; links < 32 && a.image.rd(entry[2], head) && head[0] >> 3 & 4; links++)
+            if (!a.image.rd(entry[2] + 4 + 2 * ((head[2] + 1u) & ~1u), entry))
+                break;
+        if (entry[0] != first)
+            parts[first] = entry[0];
+    }
     std::sort(starts.begin(), starts.end());
     starts.erase(std::unique(starts.begin(), starts.end()), starts.end());
     for (auto &z : a.image.s)
@@ -192,13 +205,16 @@ Module::Module(const Place &place, const string &n, IsaSet has, const std::files
     image = std::move(a.image);
 }
 
-std::pair<u32, u32> Module::around(u32 rva) const {
+u32 Module::owner(u32 rva) const {
     const auto next = std::upper_bound(starts.begin(), starts.end(), rva);
-    return {next == starts.begin() ? 0 : *std::prev(next), next == starts.end() ? ~0u : *next};
+    if (next == starts.begin())
+        return 0;
+    const auto part = parts.find(*std::prev(next));
+    return part == parts.end() ? *std::prev(next) : part->second;
 }
 
 string Module::function(u32 rva) const {
-    const u32 at = around(rva).first;
+    const u32 at = owner(rva);
     char number[20];
     snprintf(number, sizeof number, "%x", at);
     const auto own = names.find(at);

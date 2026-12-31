@@ -44,12 +44,14 @@ struct Module {
     string why;         // it was not read, and why
     // Reads the program and everything about it
     Module(const Place &place, const string &name, IsaSet has, const std::filesystem::path &folder);
-    // the function around RVA: where it begins, and where the next one does
-    std::pair<u32, u32> around(u32 rva) const;
+    // where the function around RVA begins
+    u32 owner(u32 rva) const;
     // the same, as "1890 avx_direct"
     string function(u32 rva) const;
 
   private:
     vector<u32> starts;
+    std::map<u32, u32>
+        parts; // of functions that compilers have split: where each part begins, and its function
     std::map<u32, string> names;
 };

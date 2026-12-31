@@ -173,7 +173,7 @@ void Watch::load(Watched &p, HANDLE file, u64 base) {
     l.module = m;
     // the same bytes as in the file, or else it is something else
     for (auto &[rva, stop] : m->stops) {
-        if (stop.kind == Stop::Newer && seen.count({m.get(), m->around(rva).first}))
+        if (stop.kind == Stop::Newer && seen.count({m.get(), m->owner(rva)}))
             continue;
         const u8 *want = m->image.at(rva, stop.length);
         u8 is[16]{};
@@ -258,13 +258,14 @@ bool Watch::hit(Watched &p, HANDLE thread, u64 at, bool &stop) {
         if (stop)
             return true;
         // each function is listed once
-        seen.insert({b.module, b.module->around(b.rva).first});
-        const u64 base = at - b.rva;
-        const auto [from, to] = b.module->around(b.rva);
-        for (auto x = p.breaks.lower_bound(base + from); x != p.breaks.end() && x->first < base + to; ++x)
-            if (x->second.on && x->second.module && x->second.stop.kind == Stop::Newer) {
-                poke(p.handle, x->first, x->second.byte);
-                x->second.on = false;
+        const u32 owner = b.module->owner(b.rva);
+        const Module *module = b.module;
+        seen.insert({module, owner});
+        for (auto &[place, other] : p.breaks)
+            if (other.on && other.module == module && other.stop.kind == Stop::Newer &&
+                module->owner(other.rva) == owner) {
+                poke(p.handle, place, other.byte);
+                other.on = false;
             }
     }
     return SetThreadContext(thread, &c);
