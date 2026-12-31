@@ -1,6 +1,6 @@
 # rsOldCpu plan
 
-Written 25 December 2026, last updated 31 December. Status: the third rule set passed the accuracy target on the fourth set (2 of 31 packages wrong, limit 3), after two rule sets had missed it. The first version gives the same verdicts as the trial. The current release is 0.1.6. The repository is public since 31 December.
+Written 25 December 2026, last updated 31 December. Status: the third rule set passed the accuracy target on the fourth set (2 of 31 packages wrong, limit 3), after two rule sets had missed it. The first version gives the same verdicts as the trial. The current release is 0.1.8. The repository is public since 31 December.
 
 rsOldCpu answers one question about a Windows release: will this build still start on the oldest processor you promise? It lists newer CPU instructions per function, looks for a CPU check in front of them, and compares the result with the previous release.
 
@@ -665,6 +665,37 @@ The files are 15,088 different Windows files: Octave, Emacs 26 and 30, the Tor b
 
 No alarm rule changed. The round was not clean. The nine rounds found 7, 9, 8, 7, 8, 4, 1, 5 and 1 faults in the program.
 
+### Tenth round: files made to do harm
+
+Thirteen findings in the program and one gap in the README. Each of the thirteen has a test that fails with the code of the ninth round, most of them in `tests/hostile.cpp`.
+
+One is a crash. When a function writes CPU information to an address 1 MB or more away from an argument, the program read outside of a table and could stop with a memory error, and then the whole run has no report. Of 16,281 small programs put together at random, 46 made it crash. Such an address does not count as a place behind the argument any more.
+
+In the other twelve a small file, or many files, took minutes or gigabytes, because work was repeated for each use of the same thing:
+
+| File | Before | Now |
+|---|---|---|
+| Unwind table with 87,000 entries that all name the same code, 2 MB | 62 s | 0.6 s |
+| 3,000 sections that show the same bytes, 0.8 MB | more than 5.7 GB of memory | "not checked", 0.2 GB |
+| 14,000 jumps that share a table, 0.4 MB | 19 s | "not checked", 1.5 s |
+| 10,000 functions with AVX in a chain of calls, 0.1 MB | 27 s and 1.6 GB, for paths with up to 10,000 steps | 6 s and 0.1 GB, paths end after 200 steps |
+| 20,000 calls with one list of initialisers, 0.6 MB | 15 s and 2 GB | 0.1 s |
+| 100,000 places on the stack and as many calls that get an address there, 2 MB | more than 90 s | 0.9 s |
+| 100,000 calls of `IsProcessorFeaturePresent` in a row, 1.1 MB | more than 60 s | 0.6 s |
+| 100,000 calls of a function that writes to 4,000 places of its caller, 1.2 MB | more than 60 s | "not checked", 1.6 s |
+| 20,000 branches in front of calls of one function, 0.3 MB; four times the time for twice as many | 9 s | 0.7 s. After a limit the report names no more branches, and a note says so. |
+| 26,000 sections and code that reads one after the other, 9 MB | 10 s | 0.5 s |
+| 32-bit: 12,000 calls of a function with 14,000 blocks, 0.1 MB | 4 s | 0.1 s |
+| `--old` with 20,000 files on each side | 65 s | 1.3 s |
+
+The README did not name Key Locker, LWP, MONITORX, TPAUSE and RDFSBASE among the instructions that are not noticed.
+
+The files are 4,229 different Windows files, most of them from places that no round had used: the NDK, the build tools and the emulator of Android, Corretto and Zulu, CMake 2.8 to 4.5, LLVM 3.9 and 9, R, W32TeX, PyPy, Dart, FFmpeg, GStreamer, SWI-Prolog, Terraform, Consul, Vagrant, the AWS command line, SDL, Arduino, and 60 Python packages with much vector code, among them MKL, IPP, OpenVINO, PyTorch and TensorFlow. Nothing downloaded was run. 4,228 of them went through the whole report with `--x86` and `--all`, before and after the changes, and the reports are the same line by line. The last one, 989 MB, ran out of memory on a machine with 8 GB, before and after. The longest path in these reports has fewer than 70 steps. The limits for work were measured on the same files: none used more than a third of one.
+
+840 damaged copies of fourteen programs, ten of them small versions of the files in the table, and 40,159 programs put together at random ran under the address and undefined behaviour sanitizers, the damaged ones with and without `--x86`. The crash came from there. After the fix there was none. 16,235 random programs that did not crash the old code have the same report as before.
+
+No alarm rule changed. The round was not clean. The ten rounds found 7, 9, 8, 7, 8, 4, 1, 5, 1 and 13 faults in the program.
+
 ### Speed
 
 `perf` showed two causes. The search for blocks behind a check began anew for each block, and names of called functions were looked up at every call. Now a block that is settled ends the search, and the names are kept. No result changes: apart from the texts in the table above the reports on the 2,066 files and on 150 packages of the fifth measurement are the same, line by line.
@@ -729,7 +760,7 @@ Release 0.1.6 has the fixes of the fourth round. All known answers and the new t
 
 Release 0.1.7 has the fixes of the fifth to the eighth round. All known answers and the new tests pass with Visual C++, as x64 and as 32-bit programs (1 minute 34 seconds for the Windows job on 31 December).
 
-Version 0.1.8 has the fix of the ninth round and is not released yet.
+Release 0.1.8 has the fixes of the ninth and the tenth round. All known answers and the new tests pass with Visual C++, as x64 and as 32-bit programs (3 minutes 25 seconds for the Windows job). The release job also runs the commands of the README with the released program. The test with 8,000 files on each side runs on Linux only.
 
 The sources are formatted with clang-format 18 and the settings in `.clang-format`.
 
@@ -743,9 +774,12 @@ The sources are formatted with clang-format 18 and the settings in `.clang-forma
 | 7 Jan | PE reader, decoder, function limits, CPU table, tests with known answers from MSVC, Clang and MinGW |
 | 9 Jan | Check detection, call paths, function pointers, MinGW start-up code |
 | 10 Jan | Release comparison, exit codes, Action, first working version: done on 26 December |
-| 20 Jan | End of development. Fewer undecided files: tried and dropped. 32-bit files: missed their mark. What is left is bug fixes. |
-| 21 Jan on | Audit and bug fixes only |
-| 23 Jan | Final version ready |
+| 5 Jan | End of development. Fewer undecided files: tried and dropped. 32-bit files: missed their mark. What is left is bug fixes. |
+| 6 Jan on | Audit and bug fixes only |
+| 14 Jan | Version 3.0.0 at the latest, straight after 0.1.x |
+| 17 Jan | README finished |
+
+The dates were moved forward on 31 December. The number 3.0.0 says that the audit is done, no option or result changes with it.
 
 The first version is good enough when it gives the same results as the trial on the measured files and all known-answer tests pass.
 

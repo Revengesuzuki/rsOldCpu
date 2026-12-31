@@ -4,7 +4,7 @@ Does your Windows release still start on the oldest processor you promise?
 
 A build can pick up newer CPU instructions without anyone deciding it: a compiler flag, a library update, a build machine that tunes for itself. The program then dies with "illegal instruction" on older machines and works on yours. rsOldCpu reads the finished `.exe` and `.dll` files, lists functions that need a newer processor, and says whether a CPU check stands in front of them. It never runs the files.
 
-Status: version 0.1.7 is the current release. This page describes the sources, which have one more fix, for the speed with large files. What comes next is in [PLAN.md](PLAN.md).
+Status: version 0.1.8 is the current release. What changed is in [CHANGELOG.md](CHANGELOG.md), what comes next in [PLAN.md](PLAN.md).
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/how-light.webp"><img width="100%" src="docs/images/art/how-dark.webp" alt="Three steps. Name the oldest processor you promise. The finished files are read, never run. Functions that need a newer one are listed."></picture>
 
@@ -59,7 +59,7 @@ Addresses are relative to the start of the image, in hexadecimal. In a folder th
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/action-light.webp"><img align="right" width="110" src="docs/images/art/action-dark.webp" alt=""></picture>
 
-    - uses: Revengesuzuki/rsOldCpu@v0.1.7
+    - uses: Revengesuzuki/rsOldCpu@v0.1.8
       with:
         path: |
           build/Release
@@ -92,14 +92,14 @@ The rules were frozen and then measured on 1,459 packages that nobody had looked
 - APX instructions cannot be read. A program built with them is "undecided", and a note names APX. A single function with APX in a large program can be missed.
 - A check for the wrong feature, such as testing SSE4.1 and then using AVX, counts as a check.
 - AVX-512 is one group. Code for a later AVX-512 extension is not noticed when the oldest processor has any AVX-512. XOP, FMA4 and TBM are one group as well.
-- RDRAND, RDSEED, VAES, VPCLMULQDQ, GFNI and AVX-VNNI are only mentioned. AMX, TSX, SHA-512, SM3, SM4, the other AVX extensions after AVX-VNNI, 3DNow!, LAHF and SAHF, RDTSCP, MOVDIRI, the XSAVE family, cache instructions such as CLWB and system instructions such as RDPID are not noticed at all.
+- RDRAND, RDSEED, VAES, VPCLMULQDQ, GFNI and AVX-VNNI are only mentioned. AMX, TSX, SHA-512, SM3, SM4, the other AVX extensions after AVX-VNNI, 3DNow!, LAHF and SAHF, RDTSCP, MOVDIRI, the XSAVE family, cache instructions such as CLWB, Key Locker, LWP, MONITORX, TPAUSE, RDFSBASE and its relatives, and system instructions such as RDPID are not noticed at all.
 - TZCNT is not reported. Older processors run it as BSF, which gives another result when the input is zero.
 - A file that was cut off, has empty parts or was copied as text is reported as damaged. Single changed bytes in the code are not noticed.
 - A program that looks at the processor when it starts and then refuses to run counts as checked, although it does not start. For Go programs built with `GOAMD64=v2` or higher a note says so.
 - Drivers and EFI programs are read like other files. None of the 208 that were tried raised an alarm, so how often one would be wrong is not known. A driver that asks with `ExIsProcessorFeaturePresent` gets a wrong one.
 - An installer is checked as the program it is. What it unpacks is not looked at.
 - Pentium and Celeron models often lack AVX although their family has it. Choose `nehalem` or `westmere` for those.
-- 32-bit, ARM64, ARM64EC, .NET and packed files (UPX, Petite, VMProtect and others of their kind) are reported as not checked. So are files where most of the code cannot be found, which happens without a complete unwind table. Programs built with Go 1.3, 1.6, 1.8 and 1.9 and many EFI programs were like that. A few large files are not checked because their functions overlap too much, such as the compilers of GCC 16 and some programs written in OCaml.
+- 32-bit, ARM64, ARM64EC, .NET and packed files (UPX, Petite, VMProtect and others of their kind) are reported as not checked. So are files where most of the code cannot be found, which happens without a complete unwind table. Programs built with Go 1.3, 1.6, 1.8 and 1.9 and many EFI programs were like that. A few large files are not checked because their functions overlap too much, such as the compilers of GCC 16 and some programs written in OCaml. A file that was made to keep the program busy is not checked either, after a minute at most in the cases that were tried.
 
 The rules are described in [docs/rules.md](docs/rules.md).
 

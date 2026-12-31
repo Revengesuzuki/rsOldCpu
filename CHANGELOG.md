@@ -1,0 +1,55 @@
+# Changelog
+
+The findings behind each version, with the files they were tested on, are in [PLAN.md](PLAN.md).
+
+## 0.1.8 (31 December 2026)
+
+- Large files with many jump tables are checked faster, one of 34 MB in 2 seconds instead of 79.
+- Fixes a crash with code that writes far away from an argument.
+- Files made to keep the program busy no longer take minutes or gigabytes. Some of them are "not checked".
+- `--old` with thousands of files is faster.
+- Paths longer than 200 steps are cut.
+
+## 0.1.7 (31 December 2026)
+
+- Fewer working files are called damaged: Swift programs, EFI programs, files that were stripped after signing.
+- More packers are recognised, and split-off debug information in more forms.
+- A program with APX instructions is "undecided", and a note says so.
+- The last line of a report says how much of the code was read, also for code in no unwind table. Below 70% there is a note, and below 25% the file can be "not checked".
+
+## 0.1.6 (27 December 2026)
+
+- Petite and Themida are recognised as packers.
+- In a folder every file that starts as a Windows program does is looked at, whatever its ending.
+- Junctions to other folders are listed, and programs copied as text are damaged.
+- A note names the level that a Go program asks for when it starts.
+
+## 0.1.5 (27 December 2026)
+
+- Empty files, files with zeros in the place of code or tables and contradicting headers are damaged.
+- Links that lead nowhere or to a folder are listed.
+- Exit code 2 when the report cannot be written.
+
+## 0.1.4 (27 December 2026)
+
+- Files that break off in the middle are damaged.
+- The order of paths in a report no longer depends on the compiler.
+
+## 0.1.3 (27 December 2026)
+
+- About twice as fast with large files.
+- `submit.exe` and `frozen3.dll` no longer count as named after a processor.
+
+## 0.1.2 (27 December 2026)
+
+- `--x86` checks 32-bit files.
+- Packed files and ARM64EC files are "not checked".
+
+## 0.1.1
+
+- An undecided result names the branches that may be the check.
+- Fixes for damaged export tables and for files whose functions overlap.
+
+## 0.1.0 (26 December 2026)
+
+- First version, with the GitHub Action.
