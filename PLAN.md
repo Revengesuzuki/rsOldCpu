@@ -728,6 +728,20 @@ The new generator makes 64-bit and 32-bit programs with chained unwind entries, 
 
 No alarm rule changed. The round was not clean. The eleven rounds found 7, 9, 8, 7, 8, 4, 1, 5, 1, 13 and 12 faults in the program.
 
+### Twelfth round: the same report from every build, and tables that many jumps share
+
+One finding in the program, with a test in `tests/hostile.cpp` that fails with the code of the eleventh round. In a 32-bit file with `--x86`, 60,000 jumps that all name one table with 60,000 places (0.9 MB) took more than 45 seconds, because the table was read again for each jump. It is read once now, and the file takes 0.7 seconds.
+
+The round began with the finding about memory that nobody had set. The program was built by GCC with every variable without a first value set to a pattern, by GCC with all of them set to 0, by GCC as usual and by Clang. All four give the same report for 60,000 random programs, and the first three give the same one for 260 real files, with one and with 32 jobs. A build with the thread sanitizer checked 60 files with 8 jobs and found nothing. The Windows job passes with the code of the eleventh round.
+
+The command line was tried with empty and missing values, pipes, links that point at themselves, names that are no UTF-8, a file given twice and `--old` with folders on either side. Every answer and exit code was as described in the README.
+
+The files are 1,575 different Windows files: native parts of 70 NuGet packages (Chromium, V8, Chakra, Hermes, PDFium, SQLite, MKL, IPP, OR-Tools, camera and speech libraries, debuggers of Microsoft), two versions of Godot, Thunderbird 60 and 140, SeaMonkey, GIMP 3 and Node.js 22. Nothing was run. 1,572 of them went through the whole report with `--x86` and `--all`, and the reports are the same as those of 0.1.8 line by line. Three larger than 120 MB were left out. None was called damaged.
+
+More than 1,000 further files that repeat a few instructions 20,000 or 100,000 times took 26 seconds at most.
+
+No alarm rule changed. The round was not clean. The twelve rounds found 7, 9, 8, 7, 8, 4, 1, 5, 1, 13, 12 and 1 faults in the program.
+
 ### Speed
 
 `perf` showed two causes. The search for blocks behind a check began anew for each block, and names of called functions were looked up at every call. Now a block that is settled ends the search, and the names are kept. No result changes: apart from the texts in the table above the reports on the 2,066 files and on 150 packages of the fifth measurement are the same, line by line.
