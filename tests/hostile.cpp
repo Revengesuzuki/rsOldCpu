@@ -1,5 +1,6 @@
 // Files made to keep the program busy: small, and with an older version each of them took minutes or
 // gigabytes when it was a little larger than here
+#include "pretend.hpp"
 #include "report.hpp"
 #include <array>
 #include <chrono>
@@ -677,6 +678,20 @@ int main(int argc, char **argv) {
         CHECK(seconds < 2);
     }
 
+    { // A jump table with one entry, and behind it a number that leads into an XOR that nothing else leads
+      // to. From there the bytes are FISTTP of SSE3, and a breakpoint for that one would change the XOR.
+        Data c{0x48, 0x8d, 0x15}, t; // lea rdx, [table]
+        const u32 table = first + 0x1000;
+        put(c, table - (first + 7));
+        put(c, {0x48, 0x63, 0x04, 0x8a});             // movsxd rax, [rdx + rcx * 4]
+        put(c, {0x48, 0x01, 0xd0, 0xff, 0xe0});       // add rax, rdx; jmp rax
+        put(c, {0x31, 0xdb, 0x48, 0x09, 0xc1, 0xc3}); // xor ebx, ebx; or rcx, rax; ret
+        put(t, first + 21 - table);
+        put(t, first + 17 - table);
+        check(listed({{first, code, &c}, {table, constant, &t}}, {{first, first + (u32)c.size()}}));
+        const Module m(Place(std::filesystem::path("made.exe")), "x", 0, {});
+        CHECK(m.stops.empty() && m.unsure == 1);
+    }
     if (!bad)
         puts("ok");
     return bad;

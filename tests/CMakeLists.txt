@@ -12,6 +12,9 @@ if(NOT WIN32) # 8,000 files on both sides; opening them takes longer on Windows 
   set_tests_properties(old_many PROPERTIES FIXTURES_REQUIRED many TIMEOUT 8)
 endif()
 add_test(NAME help COMMAND rsoldcpu check --help)
+add_test(NAME help_run COMMAND rsoldcpu run --help)
+add_test(NAME run_symbols COMMAND rsoldcpu run --symbols nowhere program)
+set_tests_properties(run_symbols PROPERTIES PASS_REGULAR_EXPRESSION "no folder 'nowhere'")
 add_executable(known known.cpp)
 target_link_libraries(known PRIVATE rsoldcpu_core)
 
@@ -129,6 +132,8 @@ if(WIN32)
         --cpu nehalem ${it} avx)
       run_as(threads "done.*lacks in 1 function" --cpu nehalem --all ${it} threads)
       run_as(child "called from .* main.*would end here on nehalem" --cpu nehalem ${it} child)
+      run_as(both "lacks in 1 function" --cpu nehalem --all ${it} child both)
+      set_tests_properties(${p}_both PROPERTIES FAIL_REGULAR_EXPRESSION "avx_direct.*avx_direct")
       run_as(own "own 80000003.*own c0000005.*ended with exit code 0 " --cpu nehalem ${it} own)
       run_as(library "20 times, 0.*in runs_library.dll.*called from .* in ${p}.exe.*would end here on nehalem"
         --cpu nehalem ${it} library $<TARGET_FILE:runs_library>)
