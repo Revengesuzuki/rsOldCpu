@@ -24,6 +24,48 @@ jobs:
           New-Item -ItemType Directory -Force $folder | Out-Null
           Copy-Item build\Release\rsoldcpu.exe "$folder\copy.exe"
           build\Release\rsoldcpu.exe check long
+      # it reads a project, changes nothing in it and starts nothing from it
+      - run: |
+          $places = "my project", "outside", "home", "temporary"
+          New-Item -ItemType Directory "tool folder", "my project\sub", outside, home, temporary | Out-Null
+          Copy-Item build\Release\rsoldcpu.exe "tool folder"
+          $tool = (Resolve-Path "tool folder\rsoldcpu.exe").Path
+          Copy-Item build\tests\Release\silent.exe "my project\app.exe"
+          Copy-Item build\tests\Release\asks.exe "my project\sub\çalış 日本.dll"
+          Copy-Item build\tests\Release\asks.exe outside\other.dll
+          cmd /c mklink /J "my project\link" outside | Out-Null
+          foreach ($name in "rsoldcpu.exe", "kernel32.dll", "version.dll", "ucrtbase.dll", "cryptbase.dll") {
+            Set-Content "my project\$name" "not a program"
+          }
+          Get-ChildItem "my project" -Recurse -File | ForEach-Object { $_.IsReadOnly = $true }
+          foreach ($name in "USERPROFILE", "APPDATA", "LOCALAPPDATA") { Set-Item "env:$name" (Resolve-Path home) }
+          foreach ($name in "TEMP", "TMP") { Set-Item "env:$name" (Resolve-Path temporary) }
+          function Snapshot {
+            Get-ChildItem $places -Recurse -Force | Sort-Object FullName | ForEach-Object {
+              $hash = if (!$_.PSIsContainer) { (Get-FileHash -LiteralPath $_.FullName).Hash }
+              "$($_.FullName) $($_.Attributes) $($_.LastWriteTimeUtc.Ticks) $((Get-Acl -LiteralPath $_.FullName).Sddl) $hash"
+            }
+          }
+          $before = Snapshot
+          Push-Location "my project"
+          & $tool check . --old ..\outside --strict --all
+          $code = $LASTEXITCODE
+          # and when it is stopped in the middle
+          $stopped = Start-Process $tool "check ." -PassThru -WindowStyle Hidden
+          Start-Sleep -Milliseconds 50
+          Stop-Process $stopped -Force -ErrorAction SilentlyContinue
+          Pop-Location
+          Start-Sleep 1
+          if ($code -ne 1) { throw "exit code $code" } # app.exe has a problem
+          if (Get-Process rsoldcpu -ErrorAction SilentlyContinue) { throw "still running" }
+          if (Compare-Object $before (Snapshot)) { throw "something has changed" }
+          "$($before.Count) files and folders are as they were"
+          exit 0 # not the code of the program
+      # it cannot open a connection without the library for that
+      - shell: bash
+        run: |
+          objdump -p build/Release/rsoldcpu.exe | grep "DLL Name"
+          [ "$(objdump -p build/Release/rsoldcpu.exe | grep "DLL Name" | tr -d '\r')" = $'\tDLL Name: KERNEL32.dll' ]
       # goes into action.yml
       - run: (Get-FileHash build\Release\rsoldcpu.exe).Hash.ToLower()
       - uses: actions/upload-artifact@v7
