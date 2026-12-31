@@ -451,9 +451,8 @@ void Analysis::buildFunction(u32 a) {
                             }
                         if (!lim)
                             lim = 2000;
-                        for (auto &t : tables)
-                            if (t > tb)
-                                lim = std::min<u32>(lim, (t - tb) / 4);
+                        if (auto next = tables.upper_bound(u32(tb)); next != tables.end())
+                            lim = std::min<u32>(lim, (*next - u32(tb)) / 4);
                         tables.insert(u32(tb));
                         for (u32 k = 0; k < lim; k++) {
                             int32_t v;
