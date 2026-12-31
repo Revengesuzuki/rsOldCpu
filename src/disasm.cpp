@@ -303,8 +303,7 @@ void Analysis::readDirectories() {
 // x86: JMP [table + index * 4] names its table. The entries up to the next address that code names are places
 // inside a function.
 void Analysis::findLabels() {
-    std::set<u32> named;
-    vector<u32> tables;
+    std::set<u32> named, tables; // many jumps can share a table
     for (u32 a : relocs) {
         u64 v;
         if (!image.exec(a) || !image.pointer(a, v))
@@ -313,7 +312,7 @@ void Analysis::findLabels() {
         named.insert(t);
         const u8 *p = image.at(a - 3, 3);
         if (p && p[0] == 0xff && p[1] == 0x24 && (p[2] & 0xc7) == 0x85)
-            tables.push_back(t);
+            tables.insert(t);
     }
     for (u32 t : tables)
         for (u32 a = t; relocs.count(a) && (a == t || !named.count(a)); a += 4) {
