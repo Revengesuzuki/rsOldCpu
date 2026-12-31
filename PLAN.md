@@ -847,6 +847,38 @@ Findings on the way, all in code that no release has: `.tar` files with links th
 
 Not tried: packages of more than 4 GB, only small ones in the form for those; `.zip` files in several parts.
 
+### Version 3.0.0: run as on an old processor
+
+`src/pretend.cpp` knows the answers of an old processor and the places in a program, `src/run.cpp` starts the program and watches it with the functions that Windows has for debuggers. No driver, no other program, and still only KERNEL32.
+
+Other ways that were thought of: stepping through the program one instruction at a time finds everything, but a program that starts in a second would take hours. An emulator would be a large library. So the program runs at full speed, and has breakpoints at each instruction that the old processor lacks and at each place where it asks for the processor, as far as `check` finds them.
+
+Small decisions:
+
+- The answers list only sets that are known, and leave out all others, because every generation brings new ones.
+- The maker of the processor stays that of this computer, and the model is one that fits to the sets. Programs that choose by the model alone would go wrong otherwise.
+- `IsProcessorFeaturePresent` and `GetEnabledXStateFeatures` are answered at their first instruction.
+- With `--all` a function is listed once, with the first place that was reached.
+- The files of Windows are not watched. They choose by the real processor, and on an old one they would choose something else.
+
+Tried so far, all in Wine on Linux:
+
+| What | Result |
+|---|---|
+| `tests/fixture/runs.cpp`: all ways to ask, 16 threads at one place, a program that starts another one, own breakpoints and faults, arguments with quotes and spaces | As expected, 125 runs without a difference |
+| A Go program with SHA-256, SHA-512, AES, CRC-32 and large numbers in 8 threads, as `nehalem`, `haswell` and `x86-64` | The same output as without `run`, nothing newer reached |
+| A Rust program that asks for AVX2, and one that does not | Finished, and stopped at the right function |
+| This program itself, checking a file | Finished |
+
+Left to do before 3.0.0:
+
+1. The Windows job with the tests `run_*`. Nothing has been tried on Windows yet.
+2. A program built with Visual C++ and its `.pdb` file, a library that is loaded later and one that is unloaded and loaded again, Control Flow Guard and shadow stacks, a program that ends itself in the middle.
+3. The way back through the calls against another tool, with functions that have a frame pointer, chained entries and large stacks.
+4. The sanitizers with damaged programs for `Module` and `callerOf`.
+5. In one of about 200 runs Wine printed "Unhandled page fault" from some process, and the result was right. It did not come back in 125 runs.
+6. Two clean rounds, one after the other, over the code of 2.0.0 and 3.0.0, and the check that a project stays as it is.
+
 ### Speed
 
 `perf` showed two causes. The search for blocks behind a check began anew for each block, and names of called functions were looked up at every call. Now a block that is settled ends the search, and the names are kept. No result changes: apart from the texts in the table above the reports on the 2,066 files and on 150 packages of the fifth measurement are the same, line by line.
