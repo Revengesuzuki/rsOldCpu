@@ -319,6 +319,7 @@ int main(int argc, char **argv) {
     write("kinds/b.nupkg", zip({app}, true));
     write("kinds/c.tar.gz", gzip(tar({app, readme})));
     write("kinds/d.tar", tar({app}));
+    write("kinds/d.txt.exe", program); // a file next to packages, and a package without programs behind it
     write("kinds/e.jar", zip({{"a.class", "no program"}}));
     write("kinds/f.msixbundle", zip({{"x64.msix", zip({app}), false}}));
     write("kinds/g.gem", tar({{"data.tar.gz", gzip(tar({{"lib/ext.so", program}}))}}));
