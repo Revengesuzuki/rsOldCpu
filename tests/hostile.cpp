@@ -1,0 +1,322 @@
+// Files made to keep the program busy: small, and with 0.1.7 each of them took minutes or gigabytes when it
+// was a little larger than here
+#include "report.hpp"
+#include <array>
+#include <chrono>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+
+static int bad = 0;
+#define CHECK(x)                                                                                             \
+    if (!(x))                                                                                                \
+    printf("line %d: %s\n", __LINE__, #x), bad = 1
+
+using Bytes = vector<u8>;
+constexpr u32 code = 0x60000020, constant = 0x40000040, writable = 0xc0000040, first = 0x1000;
+constexpr u64 base = 0x140000000;
+
+static u32 page(u32 n) {
+    return (n + 0xfff) & ~0xfffu;
+}
+
+static void put(Bytes &f, u32 v) {
+    for (int k = 0; k < 4; k++)
+        f.push_back(u8(v >> 8 * k));
+}
+
+static void put(Bytes &f, std::initializer_list<int> bytes) {
+    for (int b : bytes)
+        f.push_back(u8(b));
+}
+
+struct Part {
+    u32 at, flags;
+    const Bytes *bytes; // parts with the same bytes share them in the file
+};
+
+// A program that starts at 0x1000, with directory entries as {number, address, size}
+static Bytes program(const vector<Part> &parts, const vector<std::array<u32, 3>> &tables, bool x86 = false) {
+    const u32 optional = x86 ? 224 : 240, front = (0x58 + optional + 40 * (u32)parts.size() + 511) & ~511u;
+    Bytes f(front);
+    auto word = [&](size_t o, u32 v, int n = 4) { memcpy(&f[o], &v, n); };
+    word(0, 0x5a4d, 2);
+    word(0x3c, 0x40);
+    word(0x40, 0x4550);
+    word(0x44, x86 ? 0x14c : 0x8664, 2);
+    word(0x46, (u32)parts.size(), 2);
+    word(0x54, optional, 2);
+    word(0x58, x86 ? 0x10b : 0x20b, 2);
+    word(0x58 + 16, first);
+    if (x86)
+        word(0x58 + 28, 0x400000);
+    else
+        memcpy(&f[0x58 + 24], &base, 8);
+    word(0x58 + 32, 0x1000);
+    word(0x58 + 56, page(parts.back().at + (u32)parts.back().bytes->size()));
+    const u32 list = 0x58 + (x86 ? 96 : 112);
+    word(list - 4, 16);
+    for (auto &t : tables) {
+        word(list + 8 * t[0], t[1]);
+        word(list + 8 * t[0] + 4, t[2]);
+    }
+    const Bytes *last = nullptr;
+    u32 place = 0;
+    for (size_t k = 0; k < parts.size(); k++) {
+        auto &p = parts[k];
+        if (p.bytes != last) {
+            place = (u32)f.size();
+            f.insert(f.end(), p.bytes->begin(), p.bytes->end());
+            f.resize((f.size() + 511) & ~size_t(511));
+        }
+        last = p.bytes;
+        const u32 h = 0x58 + optional + 40 * (u32)k, size = (u32)p.bytes->size();
+        word(h + 8, size);
+        word(h + 12, p.at);
+        word(h + 16, (size + 511) & ~511u);
+        word(h + 20, place);
+        word(h + 36, p.flags);
+    }
+    return f;
+}
+
+// The same with an unwind table that has these functions
+static Bytes listed(vector<Part> parts, const vector<std::pair<u32, u32>> &functions,
+                    vector<std::array<u32, 3>> tables = {}) {
+    const u32 at = page(parts.back().at + (u32)parts.back().bytes->size()), size = 12 * (u32)functions.size();
+    Bytes unwind;
+    for (auto &[from, to] : functions) {
+        put(unwind, from);
+        put(unwind, to);
+        put(unwind, at + size);
+    }
+    put(unwind, 1);
+    parts.push_back({at, constant, &unwind});
+    tables.push_back({3, at, size});
+    return program(parts, tables);
+}
+
+static double seconds = 0;
+static FileReport check(const Bytes &f, bool x86 = false) {
+    std::ofstream("hostile.exe", std::ios::binary).write((const char *)f.data(), (std::streamsize)f.size());
+    const auto start = std::chrono::steady_clock::now();
+    FileReport r = checkFile("hostile.exe", "x", 0, x86);
+    seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    return r;
+}
+
+// Files for the test "old_many"
+static int writeMany(const string &folder) {
+    const Bytes c{0x31, 0xc0, 0xc3};
+    const Bytes f = program({{first, code, &c}}, {});
+    std::filesystem::create_directories(folder);
+    for (int k = 0; k < 8000; k++)
+        std::ofstream(folder + "/a_library_with_a_long_name_" + std::to_string(k) + ".dll", std::ios::binary)
+            .write((const char *)f.data(), (std::streamsize)f.size());
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    if (argc > 1)
+        return writeMany(argv[1]);
+    const std::initializer_list<int> avx = {0xc5, 0xfc, 0x28, 0xc1}; // vmovaps ymm0, ymm1
+
+    { // 87,000 entries of the unwind table, and each one names all of the code behind it
+        Bytes c;
+        while (c.size() < 1 << 20)
+            put(c, {0x31, 0xc0});
+        put(c, {0xc3});
+        vector<std::pair<u32, u32>> all;
+        for (u32 k = 0; k < 87000; k++)
+            all.push_back({first + k, first + (u32)c.size()});
+        CHECK(check(listed({{first, code, &c}}, all)).verdict == Verdict::Nothing);
+        CHECK(seconds < 10);
+    }
+    { // 100 sections that show the same 64 KB of the file
+        Bytes c;
+        while (c.size() < 1 << 16)
+            put(c, {0x31, 0xc0});
+        c.back() = 0xc3;
+        vector<Part> parts;
+        vector<std::pair<u32, u32>> all;
+        for (u32 k = 0; k < 100; k++) {
+            const u32 at = first + k * (1 << 16);
+            parts.push_back({at, code, &c});
+            all.push_back({at, at + (1 << 16)});
+        }
+        CHECK(check(listed(parts, all)).why.find("overlap too much") != string::npos);
+    }
+    { // 6,000 jumps that share a table with 2,000 entries
+        const u32 step = 28, count = 6000, table = first + page(step * count + 16);
+        Bytes c, t;
+        for (u32 k = 0; k < count; k++) {
+            put(c, {0x48, 0x8d, 0x15}); // lea rdx, [table]
+            put(c, table - (first + step * k + 7));
+            put(c, {0x81, 0xf9}); // cmp ecx, 1999
+            put(c, 1999);
+            put(c, {0x0f, 0x87, 9, 0, 0, 0});       // ja next
+            put(c, {0x48, 0x63, 0x04, 0x8a});       // movsxd rax, [rdx + rcx * 4]
+            put(c, {0x48, 0x01, 0xd0, 0xff, 0xe0}); // add rax, rdx; jmp rax
+        }
+        put(c, {0xc3});
+        for (u32 k = 0; k < 2000; k++)
+            put(t, first + step * (k * 7919 % count) - table);
+        auto r = check(listed({{first, code, &c}, {table, constant, &t}}, {{first, first + (u32)c.size()}}));
+        CHECK(r.verdict == Verdict::NotChecked);
+    }
+    { // 3,000 functions with AVX, each called by the one in front of it
+        Bytes c;
+        for (int k = 0; k < 3000; k++) {
+            put(c, avx);
+            if (k < 2999)
+                put(c, {0xe8, 6, 0, 0, 0}); // call the next one
+            put(c, {0xc3, 0x90, 0x90, 0x90, 0x90, 0x90});
+        }
+        auto r = check(program({{first, code, &c}}, {}));
+        CHECK(r.verdict == Verdict::Alarm && r.findings.size() == 3000);
+        size_t longest = 0;
+        for (auto &d : r.findings)
+            longest = std::max(longest, d.path.size());
+        CHECK(longest > 100 && longest < 300);
+    }
+    { // 20,000 calls with a list of 24,000 initialisers
+        const u32 calls = 20000, step = 19, count = 24000, target = first + step * calls;
+        const u32 data = first + page(step * calls + 16), relocations = data + page(8 * count);
+        Bytes c, d(8), r;
+        for (u32 k = 0; k < calls; k++) {
+            const u32 at = first + step * k;
+            put(c, {0x48, 0x8d, 0x0d}); // lea rcx, [first]
+            put(c, data - (at + 7));
+            put(c, {0x48, 0x8d, 0x15}); // lea rdx, [last]
+            put(c, data + 8 * (count - k % 100) - (at + 14));
+            put(c, {0xe8});
+            put(c, target - (at + 19));
+        }
+        put(c, {0xc3, 0xc3});
+        for (u32 k = 1; k < count; k++) {
+            put(d, u32(base) + target);
+            put(d, u32(base >> 32));
+        }
+        for (u32 at = 0; at < d.size(); at += 0x1000) {
+            put(r, data + at);
+            put(r, 8 + 2 * 512);
+            for (u32 k = 0; k < 512; k++) {
+                const bool there = at + 8 * k && at + 8 * k < d.size();
+                put(r, {there ? int(8 * k & 0xff) : 0, there ? int(0xa0 | 8 * k >> 8) : 0});
+            }
+        }
+        const vector<Part> parts{{first, code, &c}, {data, writable, &d}, {relocations, constant, &r}};
+        auto report = check(listed(parts, {{first, target}}, {{5, relocations, (u32)r.size()}}));
+        CHECK(report.verdict == Verdict::Nothing);
+        CHECK(seconds < 5);
+    }
+    { // CPU information in 60,000 places on the stack, and 60,000 calls that get an address there
+        const u32 count = 60000, target = first + 9 + count * 7 + count * 13 + 1;
+        Bytes c{0x48, 0x81, 0xec, 0, 0, 0x10, 0, 0x0f, 0xa2}; // sub rsp, 0x100000; cpuid
+        for (u32 k = 0; k < count; k++) {
+            put(c, {0x89, 0x84, 0x24}); // mov [rsp + 4 * k], eax
+            put(c, 4 * k);
+        }
+        for (u32 k = 0; k < count; k++) {
+            put(c, {0x48, 0x8d, 0x8c, 0x24}); // lea rcx, [rsp + 4 * k]
+            put(c, 4 * k);
+            put(c, {0xe8});
+            put(c, target - (first + (u32)c.size() + 4));
+        }
+        put(c, {0xc3, 0x8b, 0x01, 0xc3});
+        CHECK(check(listed({{first, code, &c}}, {{first, target}, {target, target + 3}})).verdict ==
+              Verdict::Nothing);
+        CHECK(seconds < 10);
+    }
+    { // 100,000 calls of IsProcessorFeaturePresent(23) in one block
+        const u32 count = 100000, data = first + page(11 * count + 1);
+        Bytes c, d;
+        for (u32 k = 0; k < count; k++) {
+            put(c, {0xb9, 23, 0, 0, 0, 0xff, 0x15});
+            put(c, data + 40 - (first + 11 * k + 11));
+        }
+        put(c, {0xc3});
+        for (u32 v : {data + 56, 0u, 0u, data + 100, data + 40, 0u, 0u, 0u, 0u, 0u, data + 72, 0u, 0u, 0u,
+                      data + 72, 0u, 0u, 0u})
+            put(d, v);
+        for (char l : string("\0\0IsProcessorFeaturePresent\0KERNEL32.dll\0", 42))
+            d.push_back(u8(l));
+        auto r = check(listed({{first, code, &c}, {data, constant, &d}}, {{first, first + (u32)c.size()}},
+                              {{1, data, 40}}));
+        CHECK(r.verdict == Verdict::Nothing);
+        CHECK(seconds < 10);
+    }
+    { // a function that writes CPU information to 4,000 places of its caller, and 30,000 calls of it
+        const u32 count = 30000, target = first + 12 * count + 1, data = first + page(12 * count + 28004);
+        Bytes c, d(8192);
+        for (u32 k = 0; k < count; k++) {
+            put(c, {0x4c, 0x8d, 0x05}); // lea r8, [data]
+            put(c, data - (first + 12 * k + 7));
+            put(c, {0xe8});
+            put(c, target - (first + 12 * k + 12));
+        }
+        put(c, {0xc3, 0x0f, 0xa2});
+        for (u32 k = 0; k < 4000; k++) {
+            put(c, {0x41, 0x89, 0x80}); // mov [r8 + k], eax
+            put(c, k);
+        }
+        put(c, {0xc3});
+        auto r = check(listed({{first, code, &c}, {data, writable, &d}},
+                              {{first, target}, {target, first + (u32)c.size()}}));
+        CHECK(r.verdict == Verdict::NotChecked);
+    }
+    for (u32 distance : {0x80200000u, 0x7ff00000u}) { // CPU information goes 2 GB away from an argument
+        Bytes c{0xe8, 1,    0,    0,    0,   0xc3,
+                0x0f, 0xa2, 0x41, 0x89, 0x81}; // call; ret; cpuid; mov [r9 + distance], eax
+        put(c, distance);
+        put(c, {0xc3});
+        CHECK(check(listed({{first, code, &c}}, {{first, first + 6}, {first + 6, first + (u32)c.size()}}))
+                  .verdict == Verdict::Nothing);
+    }
+    { // 35,000 branches that may be a check, each in front of a call of the same function
+        const u32 count = 35000, target = first + 13 * count + 1;
+        Bytes c;
+        for (u32 k = 0; k < count; k++) {
+            put(c, {0xf7, 0xc7, 1, 0, 0, 0, 0x74, 5, 0xe8}); // test edi, 1; jz next; call target
+            put(c, target - (first + 13 * k + 13));
+        }
+        put(c, {0xc3});
+        put(c, avx);
+        put(c, {0xc3, 0xcc, 0xcc, 0xcc, 0x0f, 0xa2, 0xc3}); // the last function asks about the CPU
+        auto r = check(listed({{first, code, &c}}, {{first, target}, {target, target + 5}}));
+        CHECK(r.verdict == Verdict::Undecided && r.remarks.size() == 1);
+        CHECK(r.findings.size() == 1 && !r.findings[0].searched);
+    }
+    { // 26,000 sections, and code that reads one after the other
+        const u32 count = 26000, reads = 300000, data = first + page(7 * reads + 1);
+        Bytes c, d(256, 1);
+        for (u32 k = 0; k < reads; k++) {
+            put(c, {0x48, 0x8b, 0x05}); // mov rax, [section]
+            put(c, data + 0x1000 * (k * 7919 % count) - (first + 7 * k + 7));
+        }
+        put(c, {0xc3});
+        vector<Part> parts{{first, code, &c}};
+        for (u32 k = 0; k < count; k++)
+            parts.push_back({data + 0x1000 * k, constant, &d});
+        CHECK(check(listed(parts, {{first, first + (u32)c.size()}})).verdict == Verdict::Nothing);
+        CHECK(seconds < 4);
+    }
+    { // x86: 12,000 calls of a function with 14,000 blocks and no RET
+        const u32 calls = 12000, target = first + 2 + 5 * calls + 1;
+        Bytes c{0x0f, 0xa2};
+        for (u32 k = 0; k < calls; k++) {
+            put(c, {0xe8});
+            put(c, target - (first + 2 + 5 * k + 5));
+        }
+        put(c, {0xc3});
+        for (u32 k = 0; k < 14000; k++)
+            put(c, {0x85, 0xc0, 0x74, 0}); // test eax, eax; jz next
+        put(c, {0xff, 0xe0});
+        CHECK(check(program({{first, code, &c}}, {}, true), true).verdict == Verdict::Nothing);
+        CHECK(seconds < 2);
+    }
+
+    if (!bad)
+        puts("ok");
+    return bad;
+}
