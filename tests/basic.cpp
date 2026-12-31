@@ -500,6 +500,29 @@ int main() {
     };
     CHECK(parts(1000001).verdict == Verdict::Nothing);
     CHECK(parts(1).why.find("told apart") != string::npos && parts(1).why.find("no unwind") == string::npos);
+    // 60,000 functions that each have a jump table of their own
+    auto jumpTables = [&] {
+        const u32 count = 60000, raw = (21 * count + 0xfff) / 0x1000 * 0x1000, table = 0x1000 + raw;
+        auto f = two(code, 512, 512, constant);
+        f.resize(1024 + raw);
+        std::fill(f.begin() + 1024, f.end(), u8(0xc3));
+        f.resize(1024 + raw + 4 * count);
+        auto w = [&](size_t o, u32 v) { memcpy(&f[o], &v, 4); };
+        w(0x148 + 8, raw), w(0x148 + 16, raw), w(0x170 + 12, table), w(0x170 + 20, 1024 + raw);
+        w(0x170 + 8, 4 * count), w(0x170 + 16, 4 * count), w(0x58 + 56, table + 4 * count);
+        for (u32 k = 0; k < count; k++) {
+            // CALL the next one; LEA RCX, [table]; MOVSXD RAX, [RCX+RAX*4]; ADD RAX, RCX; JMP RAX
+            const u8 body[] = {0xe8, 16,   0,    0,    0,    0x48, 0x8d, 0x0d, 0,    0,   0,
+                               0,    0x48, 0x63, 0x04, 0x81, 0x48, 0x01, 0xc8, 0xff, 0xe0};
+            std::copy(std::begin(body), std::end(body), f.begin() + 1024 + 21 * k);
+            w(1024 + 21 * k + 8, raw + 4 * k - 21 * k - 12);
+        }
+        return check(f);
+    };
+    start = std::chrono::steady_clock::now();
+    r = jumpTables();
+    CHECK(r.functions == 60001 && r.unresolved == 60000 && r.decoded > 99);
+    CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(10));
     // instructions of APX, which the decoder does not know: ADD R16, RCX and a PUSH2
     for (auto &apx :
          {std::initializer_list<u8>{0xd5, 0x18, 0x01, 0xc8}, {0x62, 0xf4, 0x7c, 0x18, 0xff, 0xf0}}) {
