@@ -876,7 +876,7 @@ On Windows, with programs from Visual C++ and their `.pdb` files, the tests `run
 
 Left to do before 3.0.0:
 
-1. A green Windows job on the branch `run`. In run 26 one test expected a source line that Visual C++ does not write for the start value of a variable. The test was changed and has to run again.
+1. A green Windows job on the branch `run`. In run 27 all 35 tests of the 64-bit build passed, and the 32-bit build did not compile, because `run` needs 64-bit registers. It is left out there now, and that has to run.
 2. A library that is loaded later and one that is unloaded and loaded again, Control Flow Guard and shadow stacks, a program that ends itself in the middle.
 3. The way back through the calls against another tool, with functions that have a frame pointer, chained entries and large stacks.
 4. In one of about 200 runs Wine printed "Unhandled page fault" from some process, and the result was right. It did not come back in 285 runs.
