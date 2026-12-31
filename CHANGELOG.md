@@ -2,6 +2,13 @@
 
 The findings behind each version, with the files they were tested on, are in [PLAN.md](PLAN.md).
 
+## 2.0.0 (31 December 2026)
+
+- Looks into packages: `.zip` and what is built on it, such as `.nupkg`, `.whl`, `.vsix`, `.jar` and `.msix`, `.tar`, `.tar.gz`, `.gem` and `.crate`, and packages in those. They can stand wherever a file or a folder can, also after `--old`. Nothing is written to the disk.
+- `rsoldcpu check app-2.1.zip --old app-2.0.zip` compares two releases as they are downloaded.
+
+Packages in a folder were passed over until now, so a check of a folder can find more than before. A damaged one gives exit code 2. The report on a file outside of a package does not change.
+
 ## 1.0.0 (31 December 2026)
 
 - The report says where the code comes from: name of the function, source line, object file and library. A list at the end counts the functions of each library. It reads the `.pdb` file of the program, or the symbols that MinGW and Go leave in it.

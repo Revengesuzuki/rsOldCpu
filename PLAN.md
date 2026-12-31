@@ -813,7 +813,38 @@ One finding on the way. A jump table that was read past its end could start like
 
 The checks of "Does it leave a project as it is?" were repeated with this version, on Linux and in the Windows job, with a `.pdb` file in the project. Nothing changed, and no program and no address was opened.
 
-Not tried: programs built by Rust with a `.pdb` file, `.pdb` files of Visual C++ before version 7, which are "in a form that is not read", and `/DEBUG:FASTLINK`.
+A program built by Rust for Visual C++ was tried later, with 2.0.0: of 319 functions 310 have the same source file and line as `llvm-symbolizer` says, or none in both. The other 9 are places where code was put into another function, and there are two lines for one address.
+
+Not tried: `.pdb` files of Visual C++ before version 7, which are "in a form that is not read", and `/DEBUG:FASTLINK`.
+
+### Version 2.0.0: packages
+
+`src/package.cpp` lists the files of a package and unpacks one when it is read, `src/inflate.cpp` does the unpacking. Both are written for this project, so there is no new library. Everything stays in memory.
+
+Small decisions:
+
+- A package is known by the ending of its name, and its kind by its content.
+- The names of two releases differ in the package and often in one folder that holds everything, so both are left out when the package itself is named.
+- The names of packages count for "named after a processor" as those of folders do, except for `_v2`, `_v3` and `_v4`: `app_v2.zip` is the second version of something.
+- Kinds that cannot be read are listed as "not checked" and not passed over, also in a folder. An empty `.whl` in a package is passed over, because SciPy has one.
+- A package may unpack 2 GB and 50 times its size, and each name in it counts as 10 KB. All packages in packages together may take 2 GB of memory at a time.
+
+How it was tried:
+
+| What | Against | Result |
+|---|---|---|
+| 407 packages of NuGet, PyPI, npm, Open VSX, Chocolatey, the PowerShell Gallery, RubyGems, crates.io and Maven Central, with 4,630 Windows files | the same packages unpacked with 7-Zip and tar, by the code of 1.0.0 | The same reports line by line, apart from the lines for kinds that are not read |
+| Names, sizes and content of all 169,000 files in these and 667 more packages | the modules `zipfile` and `tarfile` of Python | The same |
+| 460,000 streams made by zlib with all its settings, 136,000 of them damaged | zlib | The same bytes, the same end, and the same ones refused |
+| 35,000 damaged packages under the sanitizers | | A read of 0 bytes into a null pointer, fixed. No crash, half a second at most |
+| Small packages with far more in them: 5,000 programs of 1.4 GB in 1.6 MB, a million names in 0.5 MB, packages in packages of 8 KB with 100 million files | | 7 seconds and 1.5 GB of memory at most, and "not checked" |
+| 20,000 times the same program in 1.2 MB | | 28 seconds. Files that are slow by themselves take their time for each copy, and there is no limit on that. |
+| The Windows program with the packages of `tests/packages.cpp` and three real ones | Wine, against Linux | The same reports |
+| "Does it leave a project as it is?" with packages in the project, complete and stopped in the middle | Linux | Nothing has changed, no file was opened for writing, no program was started |
+
+Findings on the way, all in code that no release has: `.tar` files with links that have a size, with long lists of holes, with sizes in front of the head or with checksums of old programs were "damaged", a `.zip` with something between its list and its end was as well, packages stayed in memory until the end of the run, and a name that is not UTF-8 would have stopped the Windows program. `tests/packages.cpp` has all of these but the one about memory.
+
+Not tried: packages of more than 4 GB, only small ones in the form for those; `.zip` files in several parts.
 
 ### Speed
 
@@ -899,7 +930,8 @@ The sources are formatted with clang-format 18 and the settings in `.clang-forma
 | 10 Jan | Release comparison, exit codes, Action, first working version: done on 26 December |
 | 31 Dec | Bug fixes of three audit rounds: 0.1.9 |
 | 31 Dec | Names and origins: 1.0.0 |
-| 7 Jan, 00:00 | 2.0.0 and 3.0.0, as far as they are ready |
+| 31 Dec | Packages: 2.0.0 |
+| 7 Jan, 00:00 | 3.0.0, if it is ready |
 
 ## Versions 1.0.0 to 3.0.0
 
