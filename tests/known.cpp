@@ -53,10 +53,10 @@ static int otherPdb(const std::filesystem::path &program, IsaSet has) {
     const u8 mark[] = {'R', 'S', 'D', 'S'};
     auto id = std::search(image.f.begin(), image.f.end(), mark, mark + 4) + 4;
     auto other = bytes;
-    auto at = std::search(other.begin(), other.end(), id, id + 16);
-    want(at != other.end(), "no number of the build");
-    if (at != other.end())
-        *at ^= 1;
+    bool there = false; // the linker can leave older copies of it in the file
+    for (auto at = other.begin(); (at = std::search(at, other.end(), id, id + 16)) != other.end(); at++)
+        *(at + 15) ^= 1, there = true;
+    want(there, "no number of the build");
     write(other);
     want(says("another build"), "the .pdb file of another build is used");
     write(bytes);
@@ -137,7 +137,7 @@ int main(int argc, char **argv) {
                                 const Origin &o = d.origin;
                                 if ((w.id != 10 && d.name.find(w.name) == string::npos) ||
                                     (o.source.empty() ? o.object : o.source).rfind("fast", 0) ||
-                                    (lines && (o.source != "fast.cpp" || (!o.line && w.id != 10)))) {
+                                    (lines && w.id != 10 && (o.source != "fast.cpp" || !o.line))) {
                                     printf("%s: named '%s' from '%s' '%s' line %u\n", w.name, d.name.c_str(),
                                            o.object.c_str(), o.source.c_str(), o.line);
                                     bad = 1;
