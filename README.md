@@ -95,6 +95,9 @@ The program really runs, with everything it does to files and to the network, an
 
 - Its libraries and the programs that it starts are watched too. The files of Windows are not, and neither are 32-bit programs.
 - Before a file runs it is read as with `check`, which takes a minute for a very large one. Newer instructions in code that was not found then are missed. When such code may also ask for the processor, a note says so.
+- The programs it starts are waited for, also after the first one has ended.
+- Code that asks in other ways gets the answers of this computer: from the memory that Windows shares with every program, or through a driver. The number of the model is one that fits to the sets, the maker and the count of cores are those of this computer.
+- XGETBV is answered, although a Nehalem does not have this instruction either. A program has to look at CPUID before it uses it.
 - Code that the program makes while it runs, as .NET and JavaScript do, gets the right answers and is not watched.
 - The watched places get a breakpoint in memory, as in a debugger. A program that looks for debuggers, or copies or compares its own code, can behave differently. The file on the disk does not change.
 

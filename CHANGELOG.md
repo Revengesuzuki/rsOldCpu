@@ -2,11 +2,12 @@
 
 The findings behind each version, with the files they were tested on, are in [PLAN.md](PLAN.md).
 
-## 3.0.0 (not released yet)
+## 3.0.0 (31 December 2026)
 
 - `rsoldcpu run --cpu nehalem app.exe` starts a program that believes it is on an old processor, and says where it gets to an instruction that this one lacks: function, source line, library, and the calls that led there. With `--all` it goes on and lists every such function. Windows only, 64-bit programs.
+- `check` on Windows no longer stops at a folder that has a file with half a letter (one part of a surrogate pair) in its name.
 
-`check` gives the same reports as before.
+Apart from that `check` gives the same reports as before.
 
 ## 2.0.0 (31 December 2026)
 
