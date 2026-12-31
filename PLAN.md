@@ -847,6 +847,80 @@ Findings on the way, all in code that no release has: `.tar` files with links th
 
 Not tried: packages of more than 4 GB, only small ones in the form for those; `.zip` files in several parts.
 
+### Version 3.0.0: run as on an old processor
+
+`src/pretend.cpp` knows the answers of an old processor and the places in a program, `src/run.cpp` starts the program and watches it with the functions that Windows has for debuggers. No driver, no other program, and still only KERNEL32.
+
+Other ways that were thought of: stepping through the program one instruction at a time finds everything, but a program that starts in a second would take hours. An emulator would be a large library. So the program runs at full speed, and has breakpoints at each instruction that the old processor lacks and at each place where it asks for the processor, as far as `check` finds them.
+
+Small decisions:
+
+- The answers list only sets that are known, and leave out all others, because every generation brings new ones.
+- The maker of the processor stays that of this computer, and the model is one that fits to the sets. Programs that choose by the model alone would go wrong otherwise.
+- `IsProcessorFeaturePresent` and `GetEnabledXStateFeatures` are answered at their first instruction.
+- With `--all` a function is listed once, with the first place that was reached.
+- The files of Windows are not watched. They choose by the real processor, and on an old one they would choose something else.
+
+Tried so far, in Wine on Linux:
+
+| What | Result |
+|---|---|
+| `tests/fixture/runs.cpp`: all ways to ask, 16 threads at one place, a program that starts another one, own breakpoints and faults, arguments with quotes and spaces | As expected, 285 runs without a difference |
+| A Go program with SHA-256, SHA-512, AES, CRC-32 and large numbers in 8 threads, as `nehalem`, `haswell` and `x86-64` | The same output as without `run`, nothing newer reached |
+| A Rust program that asks for AVX2, and one that does not | Finished, and stopped at the right function |
+| This program itself, checking a file | Finished |
+
+On Windows, with programs from Visual C++ and their `.pdb` files, the tests `run_*` give the right function, line and calls. The first run there had one finding: Visual C++ splits a function into parts with entries of their own in the unwind table, so the second part was listed as another function without a name. Now a part leads to its function.
+
+1,400 damaged programs went through `Module` and `callerOf` under the sanitizers, with 5.3 million steps back through made-up calls. No crash.
+
+#### First round over the code of 2.0.0 and 3.0.0
+
+Twelve findings, so it does not count as a clean one. Only the last one is in a released version.
+
+| Finding | Shown by |
+|---|---|
+| The program needed USER32 as well | the Windows job, which failed on it |
+| CPUID also says on which processor of the computer it runs, and the answer was that of the processor this program happened to run on. A program that looks for the cores could count one of them twice. | `runs_pinned`, wrong in 3 of 5 runs before |
+| A library that the program replaces by another file with the same name, and loads again, was taken for the first one | `runs_swap`, which ran to its end before |
+| With `--all` a function was listed once for each process | `runs_both` |
+| A folder for `--symbols` that does not exist was passed over, and `run --help` was an unknown option | `run_symbols`, `help_run` |
+| A jump table that was read too far can lead into the middle of an instruction. `check` leaves out what is read in two ways, but the right way is not always found, and then a breakpoint would have changed an instruction of the program. Now such a place has to be at the beginning of an instruction when the code is read from its first byte on too. | a test in `tests/hostile.cpp`. Of 3,260,482 places in 245 files from packages, compared with `llvm-objdump`, 3 were wrong, all in one library, and exactly those 3 are left out now. |
+| The functions of Windows that tell about the processor went back to their caller by moving the stack. A shadow stack does not notice that, and then ends the program at the next return. They go through a RET instruction now. | No test failed, because this was never tried without the change. The tests `guarded_*` pass on a computer that has shadow stacks. |
+| At a stop the thread was let go in the middle of the instruction, with nothing but the end of the program coming to stop it. Now it stays at the breakpoint until its process has ended, and this program waits for that. | read, not shown |
+| A breakpoint that could not be set was passed over in silence. A note says so now. | read, not shown |
+| A copy of a library of Windows in another version would have got breakpoints at the wrong places. Its code is compared first. | read, not shown. `runs_copy` tries a copy of the same version. |
+| `RtlGetEnabledExtendedFeatures` was answered without looking at the parts that it was asked for | read, not shown |
+| `check` stopped with exit code 2 at a folder that has a file with half a letter in its name, which Windows allows | the Windows job, which failed on it |
+
+What stood on the list before 3.0.0:
+
+- A library that is loaded, given back and loaded again 20 times, with other memory in its place now and then: right, in `runs_library`.
+- Control Flow Guard and shadow stacks: the test program is built a second time with both. The job says that its computer has shadow stacks, and that Windows checks there where a thread is sent.
+- A program that ends itself in the middle, while 8 threads ask for the processor, in two ways: right.
+- The way back through the calls: `tests/unwind.cpp` gives `callerOf` and `RtlVirtualUnwind` the same made-up registers and stack behind each call of `kernel32`, `kernelbase`, `ntdll`, `user32`, `ucrtbase`, `combase`, `msvcrt` and itself. That is more than 100,000 places on Windows, among them functions with chained entries and with frame pointers, and none differs. Where a function ends the two follow different ways, so there only the stack and the place count, and functions with a frame pointer are left out.
+- "Unhandled page fault" in Wine: it did not come back in 2,800 runs of the code from then, nor in 1,200 with 12 at a time. The eighth finding could be the reason. That is a guess.
+- `run` stopped in the middle, in the Windows job and in Wine: no program is left, and no file has changed.
+
+Where `check` finds the `pow()` of the Microsoft runtime, which uses AVX for one special number only, `run` does not watch that place either.
+
+After the changes 3,600 runs in Wine, 12 at a time, gave what was expected. The Go and Rust programs did as well.
+
+The first two sets of packages, 408 of them today, were compared again after the last change to the memory of 2.0.0: the same reports as for their unpacked files, line by line.
+
+#### Second to fifth round
+
+| Round | What was tried | Findings |
+|---|---|---|
+| 2 | The code of both versions read again. A Rust program that this project put together from 16 libraries with code for several processors, among them hashes, ciphers, compression, regular expressions and SQLite, as 17 processors: the same output as without `run`. As `x86-64` it stopped at an SSE3 instruction, which Rust takes for granted on Windows. Built for Haswell it stopped at the start as `nehalem`, and with `--all` it gave the same output and a list of 258 functions. A C++ program with exceptions, `longjmp` and threads, from GCC and Clang. 6,000 damaged packages and 1,400 damaged programs under the sanitizers, the thread sanitizer with six threads, and 883,728 places in 106 more files against `llvm-objdump`. | None |
+| 3 | Programs that list all sets they find, as each of the 32 processors that `rsoldcpu cpus` knows | One: XGETBV was answered with what a function of Windows says. In Wine that one leaves out AVX-512, so programs did not see it on processors that have it. Now it is what XGETBV says on this computer. |
+| 4 | The same again, now with every set as in the list. Eleven kinds of programs that crash, run out of stack, start others suspended, detached, in a console of their own or in a job, or leave them behind. Paths with spaces, other letters, both kinds of slashes and more than 260 characters, missing programs and options, input from a pipe. The Windows job. | None. A program behind a path of more than 260 characters is not started, with a message. |
+| 5 | The program built with checks of the standard library and for undefined behaviour, with all test programs. Six threads that load and give back copies of a library at the same time. 1,400 runs, 12 at a time. The check that a project stays as it is, on Linux, and on Windows in the job. | None |
+
+`check` was compared with 2.0.0 again: 2,898 files with `--all --x86`, 1,740 files with `--cpu nehalem --strict --x86` and 353 files in the packages of a third set, with the same reports line by line.
+
+Not tried: Windows on ARM, `run` with drivers, with programs that have the right of an administrator, and with programs that look for debuggers.
+
 ### Speed
 
 `perf` showed two causes. The search for blocks behind a check began anew for each block, and names of called functions were looked up at every call. Now a block that is settled ends the search, and the names are kept. No result changes: apart from the texts in the table above the reports on the 2,066 files and on 150 packages of the fifth measurement are the same, line by line.
@@ -932,7 +1006,7 @@ The sources are formatted with clang-format 18 and the settings in `.clang-forma
 | 31 Dec | Bug fixes of three audit rounds: 0.1.9 |
 | 31 Dec | Names and origins: 1.0.0 |
 | 31 Dec | Packages: 2.0.0 |
-| 7 Jan, 00:00 | 3.0.0, if it is ready |
+| 31 Dec | Run as on an old processor: 3.0.0 |
 
 ## Versions 1.0.0 to 3.0.0
 

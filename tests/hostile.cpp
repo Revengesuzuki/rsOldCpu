@@ -1,5 +1,6 @@
 // Files made to keep the program busy: small, and with an older version each of them took minutes or
 // gigabytes when it was a little larger than here
+#include "pretend.hpp"
 #include "report.hpp"
 #include <array>
 #include <chrono>
@@ -82,7 +83,7 @@ static Data program(const vector<Part> &parts, const vector<std::array<u32, 3>> 
 
 // The same with an unwind table that has these functions
 static Data listed(vector<Part> parts, const vector<std::pair<u32, u32>> &functions,
-                    vector<std::array<u32, 3>> tables = {}) {
+                   vector<std::array<u32, 3>> tables = {}) {
     const u32 at = page(parts.back().at + (u32)parts.back().bytes->size()), size = 12 * (u32)functions.size();
     Data unwind;
     for (auto &[from, to] : functions) {
@@ -98,9 +99,9 @@ static Data listed(vector<Part> parts, const vector<std::pair<u32, u32>> &functi
 
 static double seconds = 0;
 static FileReport check(const Data &f, bool x86 = false) {
-    std::ofstream("hostile.exe", std::ios::binary).write((const char *)f.data(), (std::streamsize)f.size());
+    std::ofstream("made.exe", std::ios::binary).write((const char *)f.data(), (std::streamsize)f.size());
     const auto start = std::chrono::steady_clock::now();
-    FileReport r = checkFile("hostile.exe", "x", 0, x86);
+    FileReport r = checkFile("made.exe", "x", 0, x86);
     seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
     return r;
 }
@@ -267,7 +268,7 @@ int main(int argc, char **argv) {
     }
     for (u32 distance : {0x80200000u, 0x7ff00000u}) { // CPU information goes 2 GB away from an argument
         Data c{0xe8, 1,    0,    0,    0,   0xc3,
-                0x0f, 0xa2, 0x41, 0x89, 0x81}; // call; ret; cpuid; mov [r9 + distance], eax
+               0x0f, 0xa2, 0x41, 0x89, 0x81}; // call; ret; cpuid; mov [r9 + distance], eax
         put(c, distance);
         put(c, {0xc3});
         CHECK(check(listed({{first, code, &c}}, {{first, first + 6}, {first + 6, first + (u32)c.size()}}))
@@ -677,6 +678,20 @@ int main(int argc, char **argv) {
         CHECK(seconds < 2);
     }
 
+    { // A jump table with one entry, and behind it a number that leads into an XOR that nothing else leads
+      // to. From there the bytes are FISTTP of SSE3, and a breakpoint for that one would change the XOR.
+        Data c{0x48, 0x8d, 0x15}, t; // lea rdx, [table]
+        const u32 table = first + 0x1000;
+        put(c, table - (first + 7));
+        put(c, {0x48, 0x63, 0x04, 0x8a});             // movsxd rax, [rdx + rcx * 4]
+        put(c, {0x48, 0x01, 0xd0, 0xff, 0xe0});       // add rax, rdx; jmp rax
+        put(c, {0x31, 0xdb, 0x48, 0x09, 0xc1, 0xc3}); // xor ebx, ebx; or rcx, rax; ret
+        put(t, first + 21 - table);
+        put(t, first + 17 - table);
+        check(listed({{first, code, &c}, {table, constant, &t}}, {{first, first + (u32)c.size()}}));
+        const Module m(Place(std::filesystem::path("made.exe")), "x", 0, {});
+        CHECK(m.stops.empty() && m.unsure == 1);
+    }
     if (!bad)
         puts("ok");
     return bad;

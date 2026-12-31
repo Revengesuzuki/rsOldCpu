@@ -2,6 +2,13 @@
 
 The findings behind each version, with the files they were tested on, are in [PLAN.md](PLAN.md).
 
+## 3.0.0 (31 December 2026)
+
+- `rsoldcpu run --cpu nehalem app.exe` starts a program that believes it is on an old processor, and says where it gets to an instruction that this one lacks: function, source line, library, and the calls that led there. With `--all` it goes on and lists every such function. Windows only, 64-bit programs.
+- `check` on Windows no longer stops at a folder that has a file with half a letter (one part of a surrogate pair) in its name.
+
+Apart from that `check` gives the same reports as before.
+
 ## 2.0.0 (31 December 2026)
 
 - Looks into packages: `.zip` and what is built on it, such as `.nupkg`, `.whl`, `.vsix`, `.jar` and `.msix`, `.tar`, `.tar.gz`, `.gem` and `.crate`, and packages in those. They can stand wherever a file or a folder can, also after `--old`. Nothing is written to the disk.

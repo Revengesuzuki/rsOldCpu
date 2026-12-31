@@ -1,5 +1,6 @@
 // rsOldCpu: does a Windows release still start on the oldest processor you promise?
 #include "report.hpp"
+#include "run.hpp"
 #include <algorithm>
 #include <condition_variable>
 #include <cstdarg>
@@ -25,11 +26,18 @@ namespace fs = std::filesystem;
 
 static const char usage[] =
     "rsoldcpu check FILE_OR_FOLDER... [options]\n"
+    "rsoldcpu run [--cpu NAME] [--all] [--symbols PATH] PROGRAM [ITS ARGUMENTS]\n"
     "rsoldcpu cpus\n"
     "\n"
     "Lists code that needs a newer processor than the oldest one you support, and says whether a CPU check\n"
     "stands in front of it. Reads the files and never runs them. Looks into packages: .zip, .nupkg, .whl,\n"
     ".vsix, .jar, .msix, .tar.gz and more, and unpacks them in memory only.\n"
+    "\n"
+    "'run' is the exception: it starts PROGRAM as if the processor were the old one, and says where it gets "
+    "to\n"
+    "code that this one lacks. On 64-bit Windows, for 64-bit programs. It takes --cpu, --symbols and --all, "
+    "which\n"
+    "goes on after the first place.\n"
     "\n"
     "  --cpu NAME     oldest processor, see 'rsoldcpu cpus' (default: windows10)\n"
     "  --old PATH     previous release, a file, folder or package; only what it did not have counts as a "
@@ -81,9 +89,23 @@ static void out(const char *format, ...) {
     show(stdout, text);
 }
 
+#ifdef _WIN32
+// Windows takes half a letter in a name, and the function of the library would end the program then
+static string narrow(const std::wstring &w) {
+    string s(3 * w.size(), 0);
+    s.resize(
+        WideCharToMultiByte(CP_UTF8, 0, w.data(), (int)w.size(), s.data(), (int)s.size(), nullptr, nullptr));
+    return s;
+}
+#endif
+
 static string utf8(const fs::path &p) {
-    auto s = p.generic_u8string();
+#ifdef _WIN32
+    return narrow(p.generic_wstring());
+#else
+    const auto s = p.generic_u8string();
     return string(s.begin(), s.end());
+#endif
 }
 
 struct Input {
@@ -421,6 +443,38 @@ static int fail(const string &m) {
     return 2;
 }
 
+// Everything behind the program belongs to it
+static int runCommand(const vector<string> &args) {
+    Run r;
+    string cpu = "windows10", symbols;
+    size_t k = 1;
+    for (; k < args.size() && args[k].size() > 1 && args[k][0] == '-'; k++) {
+        const string &a = args[k];
+        if (a == "--help" || a == "-h") {
+            fputs(usage, stdout);
+            return 0;
+        }
+        if (a == "--all")
+            r.all = true;
+        else if (a != "--cpu" && a != "--symbols")
+            return fail("unknown option '" + a + "' in front of the program");
+        else if (++k >= args.size() || args[k].empty())
+            return fail(a + " needs a value");
+        else
+            (a == "--cpu" ? cpu : symbols) = args[k];
+    }
+    r.cpu = findCpu(cpu);
+    if (!r.cpu)
+        return fail("unknown processor '" + cpu + "', see rsoldcpu cpus");
+    if (k >= args.size())
+        return fail("no program given");
+    r.command.assign(args.begin() + (std::ptrdiff_t)k, args.end());
+    r.symbols = fs::path(std::u8string(symbols.begin(), symbols.end()));
+    if (std::error_code e; !symbols.empty() && !fs::is_directory(r.symbols, e))
+        return fail("no folder '" + symbols + "'");
+    return runAs(r, [](const string &s) { show(stdout, s), fflush(stdout); }, fail);
+}
+
 static int run(vector<string> args) {
     if (args.empty() || args[0] == "--help" || args[0] == "-h" || args[0] == "help") {
         fputs(usage, args.empty() ? stderr : stdout);
@@ -440,6 +494,8 @@ static int run(vector<string> args) {
                 c.has ? isaNames(c.has).c_str() : "nothing newer");
         return 0;
     }
+    if (args[0] == "run")
+        return runCommand(args);
     if (args[0] != "check")
         return fail("unknown command '" + args[0] + "', see rsoldcpu --help");
     vector<string> paths;
@@ -571,8 +627,8 @@ static int run(vector<string> args) {
 #ifdef _WIN32
 int wmain(int argc, wchar_t **argv) {
     vector<string> args;
-    for (int k = 1; k < argc; k++)
-        args.push_back(utf8(fs::path(argv[k])));
+    for (int k = 1; k < argc; k++) // paths get "/", and what belongs to another program stays as it is
+        args.push_back(k > 1 && args[0] == "run" ? narrow(argv[k]) : utf8(argv[k]));
 #else
 int main(int argc, char **argv) {
     vector<string> args(argv + 1, argv + argc);

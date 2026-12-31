@@ -12,6 +12,8 @@ jobs:
       - run: cmake -S . -B build -A x64
       - run: cmake --build build --config Release --parallel
       - run: ctest --test-dir build -C Release --output-on-failure
+      # says whether this computer has shadow stacks; the tests guarded_* are worth more if it does
+      - run: build\tests\Release\guarded.exe shadow
       # the test programs once more as 32-bit programs
       - run: cmake -S . -B build32 -A Win32
       - run: cmake --build build32 --config Release --parallel
@@ -50,6 +52,7 @@ jobs:
           Copy-Item build\tests\Release\asks.exe "my project\sub\çalış 日本.dll"
           Copy-Item build\tests\Release\asks.exe outside\other.dll
           cmd /c mklink /J "my project\link" outside | Out-Null
+          Copy-Item build\tests\Release\asks.exe "my project\half a letter $([char]0xd800).dll"
           foreach ($name in "rsoldcpu.exe", "kernel32.dll", "version.dll", "ucrtbase.dll", "cryptbase.dll") {
             Set-Content "my project\$name" "not a program"
           }
@@ -79,6 +82,23 @@ jobs:
           if ($changed) { $changed | Format-List; throw "something has changed" }
           "$($before.Count) files and folders are as they were"
           exit 0 # not the code of the program
+      # "run" stopped in the middle leaves no program behind and changes no file, and a 32-bit program runs
+      - run: |
+          $tool = "build\Release\rsoldcpu.exe"
+          $before = Get-FileHash build\tests\Release\*
+          $watching = Start-Process $tool -PassThru -NoNewWindow -ArgumentList "run build\tests\Release\runs.exe wait"
+          Start-Sleep 3
+          if (!(Get-Process runs -ErrorAction SilentlyContinue)) { throw "does not run" }
+          Stop-Process $watching -Force
+          Start-Sleep 2
+          if (Get-Process runs, rsoldcpu -ErrorAction SilentlyContinue) { throw "still running" }
+          & $tool run --cpu nehalem build\tests\Release\runs.exe avx
+          if ($LASTEXITCODE -ne 1) { throw "exit code $LASTEXITCODE" }
+          if (Compare-Object $before (Get-FileHash build\tests\Release\*) -Property Path, Hash) { throw "a file has changed" }
+          $lines = & $tool run --cpu nehalem $env:ComSpec /c build32\tests\Release\silent.exe
+          $lines
+          if ($LASTEXITCODE -ne 0 -or "$lines" -notmatch "32-bit") { throw "exit code $LASTEXITCODE" }
+          exit 0
       # it cannot open a connection without the library for that
       - shell: bash
         run: |

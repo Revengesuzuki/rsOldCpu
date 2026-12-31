@@ -2,9 +2,9 @@
 
 Does your Windows release still start on the oldest processor you promise?
 
-A build can pick up newer CPU instructions without anyone deciding it: a compiler flag, a library update, a build machine that tunes for itself. The program then dies with "illegal instruction" on older machines and works on yours. rsOldCpu reads the finished `.exe` and `.dll` files, lists functions that need a newer processor, says whether a CPU check stands in front of them and which library brought them. It looks into packages such as `.zip`, `.nupkg`, `.whl` and `.vsix` too. It never runs the files.
+A build can pick up newer CPU instructions without anyone deciding it: a compiler flag, a library update, a build machine that tunes for itself. The program then dies with "illegal instruction" on older machines and works on yours. rsOldCpu reads the finished `.exe` and `.dll` files, lists functions that need a newer processor, says whether a CPU check stands in front of them and which library brought them. It looks into packages such as `.zip`, `.nupkg`, `.whl` and `.vsix` too. `check` never runs the files. `run` starts a program as if the processor were an old one, and stops where that one would.
 
-Status: version 2.0.0 is the current release. What changed is in [CHANGELOG.md](CHANGELOG.md), what comes next in [PLAN.md](PLAN.md).
+Status: version 3.0.0 is the current release. What changed is in [CHANGELOG.md](CHANGELOG.md), what comes next in [PLAN.md](PLAN.md).
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/how-light.webp"><img width="100%" src="docs/images/art/how-dark.webp" alt="Three steps. Name the oldest processor you promise. The finished files are read, never run. Functions that need a newer one are listed."></picture>
 
@@ -15,6 +15,7 @@ Status: version 2.0.0 is the current release. What changed is in [CHANGELOG.md](
     rsoldcpu check app.exe plugin.dll --cpu nehalem
     rsoldcpu check release/ --cpu x86-64-v2 --old previous-release/
     rsoldcpu check app-2.1.zip --old app-2.0.zip
+    rsoldcpu run --cpu nehalem app.exe --its-own-option
     rsoldcpu cpus
 
 On Windows take `rsoldcpu.exe` from the releases of this repository. On other systems [build it](#build).
@@ -61,6 +62,45 @@ A package can stand wherever a file or a folder can, and packages in a folder ar
 - `.7z`, `.rar`, `.cab`, `.msi`, `.tar.xz`, `.tar.bz2` and `.tar.zst`, files with a password, and files in a `.zip` that were packed with another method than "deflate" are "not checked". Unpack those first. An installer that ends in `.exe` is not opened.
 - Each file can have 1.5 GB when it is unpacked, and a package 2 GB and 50 times its own size, with 10 KB counted for each name in it. What goes beyond is "not checked".
 
+### Run it on an old processor
+
+    rsoldcpu run --cpu nehalem app.exe one two
+
+This starts `app.exe one two` on this computer, and the program believes that the processor is a Nehalem: CPUID, XGETBV and the functions of Windows give the answers of one. When it gets to an instruction that a Nehalem does not have, it is stopped, and the report says where:
+
+    AVX  function 1890 avx_direct in app.exe
+        at 189d: vmovdqa ymm0, [0x0000000140009200]
+        from libcodec.a(fast.obj), fast.cpp:3
+        called from 1660 main
+        called from 1190 __tmainCRTStartup
+        called from 1410 mainCRTStartup
+
+    The program would end here on nehalem. It was stopped.
+
+This settles an "undecided" result for the parts of the program that the run reaches, so give it a run that uses them, such as your tests. A run that reaches nothing newer says nothing about the rest.
+
+The program really runs, with everything it does to files and to the network, and it can be stopped in the middle of that. So use it with your own programs. It needs 64-bit Windows and a 64-bit program, and the processor of this computer has to be newer than the one you name.
+
+| Option, in front of the program | Effect |
+|---|---|
+| `--cpu NAME` | As with `check` |
+| `--all` | Goes on, and lists each function with newer code that the run gets to |
+| `--symbols PATH` | As with `check` |
+
+| Exit code | Meaning |
+|---|---|
+| 0 | The program ended with exit code 0 and used nothing newer |
+| 1 | It got to code that the old processor lacks |
+| 2 | It ended with another exit code, or could not be started |
+
+- Its libraries and the programs that it starts are watched too. The files of Windows are not, and neither are 32-bit programs.
+- Before a file runs it is read as with `check`, which takes a minute for a very large one. Newer instructions in code that was not found then are missed. When such code may also ask for the processor, a note says so.
+- The programs it starts are waited for, also after the first one has ended.
+- Code that asks in other ways gets the answers of this computer: from the memory that Windows shares with every program, or through a driver. The number of the model is one that fits to the sets, the maker and the count of cores are those of this computer.
+- XGETBV is answered, although a Nehalem does not have this instruction either. A program has to look at CPUID before it uses it.
+- Code that the program makes while it runs, as .NET and JavaScript do, gets the right answers and is not watched.
+- The watched places get a breakpoint in memory, as in a debugger. A program that looks for debuggers, or copies or compares its own code, can behave differently. The file on the disk does not change.
+
 ### Which library is it?
 
 The lines with "from" and "comes from" need the debug information of the build. The program finds it in two places:
@@ -82,7 +122,7 @@ Without it the report has addresses only, and a note names the missing `.pdb` fi
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/action-light.webp"><img align="right" width="110" src="docs/images/art/action-dark.webp" alt=""></picture>
 
-    - uses: Revengesuzuki/rsOldCpu@v2.0.0
+    - uses: Revengesuzuki/rsOldCpu@v3.0.0
       with:
         path: |
           build/Release

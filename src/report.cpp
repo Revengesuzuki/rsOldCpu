@@ -57,7 +57,7 @@ string printable(string s) {
     return s;
 }
 
-static bool readFile(std::istream &in, vector<u8> &out, u64 &size) {
+bool readFile(std::istream &in, vector<u8> &out, u64 &size) {
     if (!in.seekg(0, std::ios::end) || in.tellg() < 0)
         return false;
     size = (u64)in.tellg();
@@ -85,13 +85,13 @@ static bool endsInSymbols(std::istream &in, const Image &image, u64 size) {
     return end == size || (end + 511) / 512 * 512 == size; // LLVM fills the last block
 }
 
-static string disassemble(const Analysis &a, u32 rva) {
+string disassemble(const Image &image, u32 rva) {
     ZydisDisassembledInstruction i;
     for (u32 n : {15u, 8u, 5u, 3u}) // the section may end right behind the instruction
-        if (const u8 *p = a.image.at(rva, n))
-            if (ZYAN_SUCCESS(ZydisDisassembleIntel(a.image.step == 4 ? ZYDIS_MACHINE_MODE_LEGACY_32
-                                                                     : ZYDIS_MACHINE_MODE_LONG_64,
-                                                   a.image.base + rva, p, n, &i)))
+        if (const u8 *p = image.at(rva, n))
+            if (ZYAN_SUCCESS(ZydisDisassembleIntel(image.step == 4 ? ZYDIS_MACHINE_MODE_LEGACY_32
+                                                                   : ZYDIS_MACHINE_MODE_LONG_64,
+                                                   image.base + rva, p, n, &i)))
                 return i.text;
     return "";
 }
@@ -256,7 +256,7 @@ static Possible possible(const Analysis &a, const Fn &f, int block) {
     Possible p{code.back().rva, f.a, code.back().op == Op::Jcc ? "" : "switch"};
     for (size_t k = code.size() - 1; code.back().op == Op::Jcc && k-- > 0;)
         if (code[k].wf) {
-            p.test = disassemble(a, code[k].rva);
+            p.test = disassemble(a.image, code[k].rva);
             break;
         }
     return p;
@@ -578,7 +578,7 @@ FileReport checkFile(const Place &place, const string &name, IsaSet has, bool x8
             d.isas = (d.isas & ~(1u << BMI1)) | (real & ~has);
         }
         if (d.at)
-            d.text = disassemble(a, d.at);
+            d.text = disassemble(a.image, d.at);
         if (a.symbols) {
             d.origin = symbols.at(d.at ? d.at : d.rva);
             for (string *s : {&d.origin.function, &d.origin.source, &d.origin.object, &d.origin.library})
