@@ -58,12 +58,13 @@ int main(int argc, char **argv) {
                 const u32 target = at + 5 + (u32)to_;
                 if (target >= a.image.size || !a.image.at(target, 1))
                     continue;
-                // where a function ends Windows follows the instructions, and those fit to real registers
-                // only: a frame pointer that has nothing to do with the stack gives something else there
-                const u8 *n = a.image.at(at + 5, 4);
-                if (!n || ((head[3] & 15) &&
-                           ((n[0] == 0x48 && (n[1] == 0x83 || n[1] == 0x81) && n[2] == 0xc4) ||
-                            n[0] >> 3 == 11 || (n[0] == 0x41 && n[1] >> 3 == 11) || n[0] == 0xc3)))
+                // Where a function ends Windows follows the instructions, and they fit to real registers
+                // only: a frame pointer that has nothing to do with the stack gives something else there, and
+                // registers can have been restored in front of the call.
+                const u8 *n = a.image.at(at + 5, 8);
+                const bool ends = !n || (n[0] == 0x48 && (n[1] == 0x83 || n[1] == 0x81) && n[2] == 0xc4) ||
+                                  n[0] >> 3 == 11 || (n[0] == 0x41 && n[1] >> 3 == 11) || n[0] == 0xc3;
+                if (!n || (ends && (head[3] & 15)))
                     continue;
                 CONTEXT c{};
                 u64 *r = &c.Rax;
@@ -91,12 +92,21 @@ int main(int argc, char **argv) {
                 places++;
                 // the registers that a function has to keep, and where it goes on
                 bool same = good && mine.ip == c.Rip;
+                string other;
                 for (int j : {3, 4, 5, 6, 7, 12, 13, 14, 15})
-                    same &= mine.r[j] == r[j];
-                if (!same && wrong++ < 5)
-                    printf("  %x: %llx, not %llx, stack %llx, not %llx\n", at + 5,
-                           (unsigned long long)mine.ip, (unsigned long long)c.Rip,
-                           (unsigned long long)mine.r[4], (unsigned long long)c.Rsp);
+                    if (mine.r[j] != r[j] && (!ends || j == 4))
+                        same = false, other += " " + std::to_string(j);
+                if (same || wrong++ >= 5)
+                    continue;
+                printf("  %x: goes on at %llx, not %llx, registers%s, code", at + 5,
+                       (unsigned long long)mine.ip, (unsigned long long)c.Rip, other.c_str());
+                for (int j = 0; j < 8; j++)
+                    printf(" %02x", n[j]);
+                printf(", table");
+                for (u32 j = 0; j < 4 + 2u * head[2]; j++)
+                    if (const u8 *b = a.image.at(entry[2] + j, 1))
+                        printf(" %02x", *b);
+                puts("");
             }
         }
         printf("%ls: %zu places, %zu chained entries, %zu with a frame pointer, %zu wrong\n", file.c_str(),

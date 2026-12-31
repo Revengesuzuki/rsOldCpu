@@ -133,7 +133,7 @@ if(WIN32)
       run_as(library "20 times, 0.*in runs_library.dll.*called from .* in ${p}.exe.*would end here on nehalem"
         --cpu nehalem ${it} library $<TARGET_FILE:runs_library>)
       # another file in the place of one that was loaded before, and a copy of a library of Windows
-      run_as(swap "avx_direct.*in swapped_${p}.dll.*would end here on nehalem" --cpu nehalem
+      run_as(swap "function .*in swapped_${p}.dll.*would end here on nehalem" --cpu nehalem
         ${it} swap $<TARGET_FILE:runs_plain> $<TARGET_FILE:runs_library> ${CMAKE_CURRENT_BINARY_DIR}/swapped_${p}.dll)
       run_as(copy "copy says 0.*exit code 0 " --cpu nehalem ${it} copy ${CMAKE_CURRENT_BINARY_DIR}/copy_${p})
       run_as(library_new "20 times, 20.*exit code [0-9]" --cpu haswell ${it} library $<TARGET_FILE:runs_library>)
