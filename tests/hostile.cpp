@@ -82,7 +82,7 @@ static Data program(const vector<Part> &parts, const vector<std::array<u32, 3>> 
 
 // The same with an unwind table that has these functions
 static Data listed(vector<Part> parts, const vector<std::pair<u32, u32>> &functions,
-                    vector<std::array<u32, 3>> tables = {}) {
+                   vector<std::array<u32, 3>> tables = {}) {
     const u32 at = page(parts.back().at + (u32)parts.back().bytes->size()), size = 12 * (u32)functions.size();
     Data unwind;
     for (auto &[from, to] : functions) {
@@ -98,9 +98,9 @@ static Data listed(vector<Part> parts, const vector<std::pair<u32, u32>> &functi
 
 static double seconds = 0;
 static FileReport check(const Data &f, bool x86 = false) {
-    std::ofstream("hostile.exe", std::ios::binary).write((const char *)f.data(), (std::streamsize)f.size());
+    std::ofstream("made.exe", std::ios::binary).write((const char *)f.data(), (std::streamsize)f.size());
     const auto start = std::chrono::steady_clock::now();
-    FileReport r = checkFile("hostile.exe", "x", 0, x86);
+    FileReport r = checkFile("made.exe", "x", 0, x86);
     seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
     return r;
 }
@@ -267,7 +267,7 @@ int main(int argc, char **argv) {
     }
     for (u32 distance : {0x80200000u, 0x7ff00000u}) { // CPU information goes 2 GB away from an argument
         Data c{0xe8, 1,    0,    0,    0,   0xc3,
-                0x0f, 0xa2, 0x41, 0x89, 0x81}; // call; ret; cpuid; mov [r9 + distance], eax
+               0x0f, 0xa2, 0x41, 0x89, 0x81}; // call; ret; cpuid; mov [r9 + distance], eax
         put(c, distance);
         put(c, {0xc3});
         CHECK(check(listed({{first, code, &c}}, {{first, first + 6}, {first + 6, first + (u32)c.size()}}))
