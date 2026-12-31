@@ -1,6 +1,6 @@
 # rsOldCpu plan
 
-Written 25 December 2026, last updated 31 December. Status: the third rule set passed the accuracy target on the fourth set (2 of 31 packages wrong, limit 3), after two rule sets had missed it. The first version gives the same verdicts as the trial. The current release is 0.1.9. The repository is public since 31 December.
+Written 25 December 2026, last updated 31 December. Status: the third rule set passed the accuracy target on the fourth set (2 of 31 packages wrong, limit 3), after two rule sets had missed it. The first version gives the same verdicts as the trial. The current release is 1.0.0. The repository is public since 31 December.
 
 rsOldCpu answers one question about a Windows release: will this build still start on the oldest processor you promise? It lists newer CPU instructions per function, looks for a CPU check in front of them, and compares the result with the previous release.
 
@@ -759,7 +759,7 @@ Eight findings in the program and three in the action. Each of the first six has
 
 In the action, a line of `path` that starts with a dash was read as an option, a name in the report could end the block of text on the summary page, and the download started in the folder of the project. The last one was not shown to do harm, it is a precaution.
 
-The files are native parts of 850 packages: 315 of the most used packages of Chocolatey, 281 of the PowerShell Gallery, 194 of PyPI and 54 of Unity, and FreeBASIC, AutoHotkey, AutoIt, Strawberry Perl and Kotlin/Native. They hold 9,452 different Windows files. Nothing was run. 4,289 of them, picked at random, had gone through the whole report with `--x86` and `--all` when 0.1.9 was released, and the reports are the same as those of the twelfth round line by line.
+The files are native parts of 850 packages: 315 of the most used packages of Chocolatey, 281 of the PowerShell Gallery, 194 of PyPI and 54 of Unity, and FreeBASIC, AutoHotkey, AutoIt, Strawberry Perl and Kotlin/Native. They hold 9,452 different Windows files. Nothing was run. 9,441 of them went through the whole report with `--x86` and `--all`, 4,289 before the release of 0.1.9 and the others behind it, and the reports are the same as those of the twelfth round line by line. 11 files larger than 120 MB were left out.
 
 30,000 programs of the generator have the same report before and after the changes, and 6,000 more from five builds: GCC, GCC with memory set to a pattern and to 0, and Clang. 5,000 ran under the sanitizers without a crash. Of more than 2,900 files that repeat a few instructions 40,000 times the slowest took 29 seconds.
 
@@ -784,6 +784,36 @@ Asked for on 31 December and tried with the code of 0.1.9.
 The action writes `rsoldcpu-VERSION` into the temporary folder of the runner, with the program and the report, and the report onto the summary page. The one program that it downloads is that of its own release. It needs `contents: read` and nothing else.
 
 Not tried: Windows on ARM, runners outside of GitHub, and a disk that fails while the action writes its report.
+
+### Version 1.0.0: where the code comes from
+
+`src/symbols.cpp` reads the `.pdb` file of a program, or else the table of symbols that MinGW and Go leave in it. The analysis does not look at the names, so no result can change through them.
+
+Small decisions:
+
+- Only the name of the `.pdb` file counts, not the folder that stands in the program. That folder can be a share on another computer, and opening it would send the name of the user there.
+- The number of the build has to be the same, and so has the count of links behind it.
+- Of functions that the linker has folded into one, the first one is named.
+- Go has no source files in its table, so the package is named, from the name of the function.
+- Clang writes the name of the source file behind its functions and GCC in front of them. The first version of the code gave Clang's functions the file in front, and the known answers showed it.
+
+How it was tried:
+
+| What | Against | Result |
+|---|---|---|
+| Source file and line of 3,193 functions in 26 programs with the `.pdb` files of their makers | `llvm-symbolizer` | The same. Most of these files have no lines, then both say so. |
+| 400 functions of Node.js 22, all with lines | `llvm-symbolizer` | 384 the same. The other 16 are in the right library: functions folded into one, and two lines at one place. |
+| 7,477 names in 25 MinGW and Go programs | `objdump` | The same |
+| Source files of 5,816 functions of an OpenBLAS library | the table itself | The same |
+| The test programs from Visual C++ (64 and 32 bits), GCC, and Clang with both kinds of debug information | known answers | Name and file are right, and the line where there is one |
+| About 11,000 damaged files with debug information, under the sanitizers | | No crash, 14 seconds at most |
+| 2,344 real files with `--x86` and `--all` | the code of 0.1.9 | No other result, except for the one below |
+
+One finding on the way. A jump table that was read past its end could start like an instruction of APX, and then a program without APX was "undecided", with a wrong note. The 64-bit `python312.dll` of Python 3.12.8 was one, and so were two of the 9,452 files of the thirteenth round. Such places count no longer when they are behind instructions that only tables have, or in the middle of another instruction. Two tests in `tests/basic.cpp` fail with 0.1.9.
+
+The checks of "Does it leave a project as it is?" were repeated with this version, on Linux and in the Windows job, with a `.pdb` file in the project. Nothing changed, and no program and no address was opened.
+
+Not tried: programs built by Rust with a `.pdb` file, `.pdb` files of Visual C++ before version 7, which are "in a form that is not read", and `/DEBUG:FASTLINK`.
 
 ### Speed
 
@@ -853,6 +883,8 @@ Release 0.1.8 has the fixes of the ninth and the tenth round. All known answers 
 
 Release 0.1.9 has the fixes of the eleventh to the thirteenth round. All known answers and the new tests pass with Visual C++, as x64 and as 32-bit programs (3 minutes 55 seconds for the Windows job), and the job now checks that a project stays as it is.
 
+Release 1.0.0 has the names and origins. All known answers pass with Visual C++, as x64 and as 32-bit programs, with their `.pdb` files (4 minutes 23 seconds for the Windows job).
+
 The sources are formatted with clang-format 18 and the settings in `.clang-format`.
 
 32-bit files missed their pass mark on 27 December and stay "not checked", see "32-bit files".
@@ -866,7 +898,8 @@ The sources are formatted with clang-format 18 and the settings in `.clang-forma
 | 9 Jan | Check detection, call paths, function pointers, MinGW start-up code |
 | 10 Jan | Release comparison, exit codes, Action, first working version: done on 26 December |
 | 31 Dec | Bug fixes of three audit rounds: 0.1.9 |
-| 7 Jan, 00:00 | 1.0.0, 2.0.0 and 3.0.0, as far as they are ready |
+| 31 Dec | Names and origins: 1.0.0 |
+| 7 Jan, 00:00 | 2.0.0 and 3.0.0, as far as they are ready |
 
 ## Versions 1.0.0 to 3.0.0
 

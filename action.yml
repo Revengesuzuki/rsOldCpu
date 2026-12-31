@@ -10,6 +10,9 @@ inputs:
   old:
     description: File or folder of the previous release. Only what it did not have counts as a problem.
     default: ""
+  symbols:
+    description: Folder with the .pdb files, when they are not next to the programs
+    default: ""
   strict:
     description: '"true" also counts files named after a processor'
     default: "false"
@@ -18,12 +21,13 @@ runs:
   steps:
     - shell: bash
       env:
-        VERSION: v0.1.9
-        SHA256: "4e2ed83e92c7685a87ee02f3fd5201be57c8405ca697ca504bf1acdb5f944a07"
+        VERSION: v1.0.0
+        SHA256: "2be4e65efdabb952c768c19e7f0e09c40b5205cdb87a6806a6e2b4c49711dffc"
         GH_TOKEN: ${{ github.token }}
         INPUT_PATH: ${{ inputs.path }}
         INPUT_CPU: ${{ inputs.cpu }}
         INPUT_OLD: ${{ inputs.old }}
+        INPUT_SYMBOLS: ${{ inputs.symbols }}
         INPUT_STRICT: ${{ inputs.strict }}
       run: |
         set +e
@@ -31,6 +35,7 @@ runs:
         [ "$RUNNER_OS" = Windows ] || fail "this action needs a Windows runner"
         args=(--cpu "$INPUT_CPU")
         [ -n "$INPUT_OLD" ] && args+=(--old "$INPUT_OLD")
+        [ -n "$INPUT_SYMBOLS" ] && args+=(--symbols "$INPUT_SYMBOLS")
         [ "$INPUT_STRICT" = true ] && args+=(--strict)
         while IFS= read -r p; do
           p="${p%$'\r'}"

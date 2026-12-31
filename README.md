@@ -2,9 +2,9 @@
 
 Does your Windows release still start on the oldest processor you promise?
 
-A build can pick up newer CPU instructions without anyone deciding it: a compiler flag, a library update, a build machine that tunes for itself. The program then dies with "illegal instruction" on older machines and works on yours. rsOldCpu reads the finished `.exe` and `.dll` files, lists functions that need a newer processor, and says whether a CPU check stands in front of them. It never runs the files.
+A build can pick up newer CPU instructions without anyone deciding it: a compiler flag, a library update, a build machine that tunes for itself. The program then dies with "illegal instruction" on older machines and works on yours. rsOldCpu reads the finished `.exe` and `.dll` files, lists functions that need a newer processor, says whether a CPU check stands in front of them and which library brought them. It never runs the files.
 
-Status: version 0.1.9 is the current release. What changed is in [CHANGELOG.md](CHANGELOG.md), what comes next in [PLAN.md](PLAN.md).
+Status: version 1.0.0 is the current release. What changed is in [CHANGELOG.md](CHANGELOG.md), what comes next in [PLAN.md](PLAN.md).
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/how-light.webp"><img width="100%" src="docs/images/art/how-dark.webp" alt="Three steps. Name the oldest processor you promise. The finished files are read, never run. Functions that need a newer one are listed."></picture>
 
@@ -18,14 +18,17 @@ Status: version 0.1.9 is the current release. What changed is in [CHANGELOG.md](
 
 On Windows take `rsoldcpu.exe` from the releases of this repository. On other systems [build it](#build).
 
-Example, a small test program with one AVX2 function:
+Example, a small test program with a library that was built for AVX2, cut to the first result:
 
     app.exe
-      no check found  AVX, AVX2  function 1480
+      no check found  AVX, AVX2  function 1860 avx_direct
           runs at start-up
-          first at 1480: vmovdqu ymm0, [rcx]
-          path: 1410 -> 1190 -> 7b30 -> 1480
-      decoded 87.8% of the listed code, 126 functions, 3 with a jump table that could not be followed
+          first at 189d: vmovdqa ymm0, [0x0000000140009200]
+          from libcodec.a(fast.obj), fast.cpp:3
+          path: 1410 mainCRTStartup -> 1190 -> 1660 main -> 1860 avx_direct
+      comes from:
+          libcodec.a               AVX, AVX2: 5 without a check
+      decoded 88.9% of the listed code, 138 functions, 4 with a jump table that could not be followed
 
     Oldest processor: windows10. 1 files: 1 with code that has no check, 0 undecided, 0 with checks only, 0 with nothing newer.
 
@@ -42,10 +45,20 @@ Addresses are relative to the start of the image, in hexadecimal. In a folder th
 |---|---|
 | `--cpu NAME` | The oldest processor you support, from `rsoldcpu cpus`. Default is `windows10`: SSE3 and CMPXCHG16B, nothing else. |
 | `--old PATH` | The previous release. Files are matched by path, upper and lower case count as the same. If there is one file on each side, the name may have changed. Only instruction sets that the old file did not already use without a check count as problems. |
+| `--symbols PATH` | A folder with the `.pdb` files, when they are not next to the programs |
 | `--all` | Lists everything. |
 | `--strict` | Files named after a processor count too. Normally their loader does the check, so they are only mentioned. `codec-avx2.dll` is such a name, and so is every file or folder that ends in `_v2`, `_v3` or `_v4`. |
 | `--x86` | Checks 32-bit files too. The rules for them missed their accuracy target: 5 of 34 packages with an alarm were wrong. |
 | `--jobs N` | Files checked at the same time, default 2. Most files take less than a second. A 31 MB program took 25 seconds, a 290 MB library 85 seconds and 3.6 GB of memory, and one of 406 MB less than 3 minutes and 6.2 GB. |
+
+### Which library is it?
+
+The lines with "from" and "comes from" need the debug information of the build. The program finds it in two places:
+
+- In the `.pdb` file with the name that the program was linked with. It has to lie next to the program or in the folder given with `--symbols`. Visual C++ writes one with `/DEBUG`, Rust does by default, and Clang does with `-gcodeview -Wl,--pdb=`. It does not have to be part of your release.
+- In the program itself, when MinGW or Go built it and it was not stripped (`-s`). Then there are names of functions and source files or packages, and no lines or libraries.
+
+Without it the report has addresses only, and a note names the missing `.pdb` file. A `.pdb` file of another build is not used. The names change no result. Code that the compiler has put into another function counts as a part of that function, and when the linker has folded functions with the same code into one, the report names one of them.
 
 | Exit code | Meaning |
 |---|---|
@@ -59,7 +72,7 @@ Addresses are relative to the start of the image, in hexadecimal. In a folder th
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/action-light.webp"><img align="right" width="110" src="docs/images/art/action-dark.webp" alt=""></picture>
 
-    - uses: Revengesuzuki/rsOldCpu@v0.1.9
+    - uses: Revengesuzuki/rsOldCpu@v1.0.0
       with:
         path: |
           build/Release
@@ -73,6 +86,7 @@ The step fails with the exit codes above, and the report is also on the summary 
 | `path` | Files or folders, one per line |
 | `cpu` | As `--cpu`, default `windows10` |
 | `old` | As `--old`. Your workflow has to fetch the previous release first. |
+| `symbols` | As `--symbols` |
 | `strict` | `true` for `--strict` |
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/divider-light.webp"><img width="100%" src="docs/images/art/divider-dark.webp" alt=""></picture>

@@ -2,6 +2,14 @@
 
 The findings behind each version, with the files they were tested on, are in [PLAN.md](PLAN.md).
 
+## 1.0.0 (31 December 2026)
+
+- The report says where the code comes from: name of the function, source line, object file and library. A list at the end counts the functions of each library. It reads the `.pdb` file of the program, or the symbols that MinGW and Go leave in it.
+- `--symbols` and the input `symbols` of the action name a folder with the `.pdb` files.
+- Programs without APX code are no longer "undecided" because of it. The 64-bit `python312.dll` was one.
+
+No other result changes.
+
 ## 0.1.9 (31 December 2026)
 
 Updating is recommended, above all for the GitHub Action.
