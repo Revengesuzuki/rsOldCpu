@@ -18,8 +18,8 @@ runs:
   steps:
     - shell: bash
       env:
-        VERSION: v0.1.8
-        SHA256: "29ae0ac1de50e17e1085e6eea5b920dee2739fae11a67db375a9714f390e3e4f"
+        VERSION: v0.1.9
+        SHA256: "4e2ed83e92c7685a87ee02f3fd5201be57c8405ca697ca504bf1acdb5f944a07"
         GH_TOKEN: ${{ github.token }}
         INPUT_PATH: ${{ inputs.path }}
         INPUT_CPU: ${{ inputs.cpu }}
@@ -34,13 +34,15 @@ runs:
         [ "$INPUT_STRICT" = true ] && args+=(--strict)
         while IFS= read -r p; do
           p="${p%$'\r'}"
+          [ "${p:0:1}" = - ] && p="./$p" # a file, not an option
           [ -n "$p" ] && args+=("$p")
         done <<< "$INPUT_PATH"
 
         dir="$RUNNER_TEMP/rsoldcpu-$VERSION"
         exe="$dir/rsoldcpu.exe"
         [ -f "$exe" ] ||
-          gh release download "$VERSION" --repo Revengesuzuki/rsOldCpu --pattern rsoldcpu.exe --dir "$dir" ||
+          (cd "$RUNNER_TEMP" &&
+            gh release download "$VERSION" --repo Revengesuzuki/rsOldCpu --pattern rsoldcpu.exe --dir "$dir") ||
           fail "the download failed"
         [ "$(sha256sum < "$exe" | cut -d ' ' -f 1)" = "$SHA256" ] || fail "the downloaded file has the wrong hash"
         chmod +x "$exe"
@@ -49,15 +51,15 @@ runs:
         "$exe" check "${args[@]}" 2>&1 | tee "$report"
         code=${PIPESTATUS[0]}
         {
-          echo '### rsOldCpu'
-          echo '```'
+          # an indented block of text: no name in the report can end it
+          printf '### rsOldCpu\n\n'
           if [ "$(wc -c < "$report")" -le 500000 ]; then
             cat "$report"
           else # GitHub takes 1 MB, and the last line has the numbers
             head -c 500000 "$report"
             printf '\n\n... the rest is in the log of this step\n\n'
             tail -n 1 "$report"
-          fi
-          printf '\n```\n' # on a line of its own, even if the program stopped in the middle of one
+          fi | sed 's/^/    /'
+          echo
         } >> "$GITHUB_STEP_SUMMARY"
         exit "$code"

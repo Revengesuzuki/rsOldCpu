@@ -2,10 +2,15 @@
 
 The findings behind each version, with the files they were tested on, are in [PLAN.md](PLAN.md).
 
-## Not released yet
+## 0.1.9 (31 December 2026)
+
+Updating is recommended, above all for the GitHub Action.
 
 - The end of a function was read from memory that nobody had set, so the check named in a report could change from one run to the next.
 - More files made to keep the program busy no longer take minutes or gigabytes. Some of them are "not checked".
+- A Windows console shows file names with letters such as ş or 日 as they are.
+- Names of files and functions in a report cannot be taken for commands by GitHub.
+- Action: a line of `path` that starts with `-` is a file, the summary page shows any report as plain text, and the download no longer starts in the folder of the project.
 
 ## 0.1.8 (31 December 2026)
 

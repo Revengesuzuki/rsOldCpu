@@ -1,6 +1,6 @@
 # rsOldCpu plan
 
-Written 25 December 2026, last updated 31 December. Status: the third rule set passed the accuracy target on the fourth set (2 of 31 packages wrong, limit 3), after two rule sets had missed it. The first version gives the same verdicts as the trial. The current release is 0.1.8. The repository is public since 31 December.
+Written 25 December 2026, last updated 31 December. Status: the third rule set passed the accuracy target on the fourth set (2 of 31 packages wrong, limit 3), after two rule sets had missed it. The first version gives the same verdicts as the trial. The current release is 0.1.9. The repository is public since 31 December.
 
 rsOldCpu answers one question about a Windows release: will this build still start on the oldest processor you promise? It lists newer CPU instructions per function, looks for a CPU check in front of them, and compares the result with the previous release.
 
@@ -742,6 +742,49 @@ More than 1,000 further files that repeat a few instructions 20,000 or 100,000 t
 
 No alarm rule changed. The round was not clean. The twelve rounds found 7, 9, 8, 7, 8, 4, 1, 5, 1, 13, 12 and 1 faults in the program.
 
+### Thirteenth round: more files made to do harm, and what reaches a console or GitHub
+
+Eight findings in the program and three in the action. Each of the first six has a test in `tests/hostile.cpp` that fails with the code of the twelfth round, the eighth one in `tests/CMakeLists.txt` and `tests/basic.cpp`.
+
+| Finding | Before | Now |
+|---|---|---|
+| One block with 60,000 questions to Windows about the processor, 0.4 MB | 10 s, 150,000 took more than 100 s | "not checked", 1 s |
+| 20,000 calls in a loop that pass on 128 places with CPU information, 0.1 MB | 12 s | 0.7 s |
+| 50,000 functions that get the addresses of such places, 0.9 MB; 200,000 took 5 GB | 1.2 GB, 12 s | "not checked", 0.9 GB, 3 s |
+| Imports or exports that all have one long name, 8 MB; 40 MB took 3 GB | 0.6 GB | "not checked" after 100 MB of names |
+| A list of start-up code with 1,000 pointers into one function, 0.2 MB | 70 s, 4.7 GB | "not checked", 0.7 s |
+| A section that says it lies 4 GB into the file, in a file with a hole of that size | 4.5 GB, 5 s | "damaged" at once |
+| A Windows console showed names with letters outside of ASCII as other letters | "Ä±ÅŸÄ±k" | "ışık". Tried in a console of Wine, before and after. A file or a pipe gets the same bytes as before. |
+| A file name could read like a command of GitHub in the log | printed as it is | `./` in front of it, or a `?` in it |
+
+In the action, a line of `path` that starts with a dash was read as an option, a name in the report could end the block of text on the summary page, and the download started in the folder of the project. The last one was not shown to do harm, it is a precaution.
+
+The files are native parts of 850 packages: 315 of the most used packages of Chocolatey, 281 of the PowerShell Gallery, 194 of PyPI and 54 of Unity, and FreeBASIC, AutoHotkey, AutoIt, Strawberry Perl and Kotlin/Native. They hold 9,452 different Windows files. Nothing was run. 4,289 of them, picked at random, had gone through the whole report with `--x86` and `--all` when 0.1.9 was released, and the reports are the same as those of the twelfth round line by line.
+
+30,000 programs of the generator have the same report before and after the changes, and 6,000 more from five builds: GCC, GCC with memory set to a pattern and to 0, and Clang. 5,000 ran under the sanitizers without a crash. Of more than 2,900 files that repeat a few instructions 40,000 times the slowest took 29 seconds.
+
+No alarm rule changed. The round was not clean.
+
+### Does it leave a project as it is?
+
+Asked for on 31 December and tried with the code of 0.1.9.
+
+| Tried | Where | Result |
+|---|---|---|
+| Names, content, access rights and times of a project with its `.git`, the home folder and a folder behind a link, before and after a check | Linux and Windows | The same |
+| The same with a project that cannot be written, as another user | Linux | The same |
+| Stopped in the middle in four ways | Linux; one way on Windows | No process is left and nothing has changed |
+| Programs named like `sha256sum`, `gh`, `sed` or `rsoldcpu.exe` and libraries like `version.dll` in the project | Linux and Windows | None is run |
+| Which programs it starts and which addresses it opens | Linux, with `strace` | None, and it opens files for reading only |
+| The libraries of the Windows program | Windows | KERNEL32 only, so it has nothing to open a connection with |
+| A path with spaces and one with letters outside of ASCII | Windows | Checked |
+| Quotes, `$(...)`, backquotes, line breaks and options in each input of the action | Linux, with a stand-in for `gh` | Refused as an unknown processor or file, nothing is run |
+| A download that fails or has the wrong hash | Linux, with a stand-in | Exit code 2, the program is not started |
+
+The action writes `rsoldcpu-VERSION` into the temporary folder of the runner, with the program and the report, and the report onto the summary page. The one program that it downloads is that of its own release. It needs `contents: read` and nothing else.
+
+Not tried: Windows on ARM, runners outside of GitHub, and a disk that fails while the action writes its report.
+
 ### Speed
 
 `perf` showed two causes. The search for blocks behind a check began anew for each block, and names of called functions were looked up at every call. Now a block that is settled ends the search, and the names are kept. No result changes: apart from the texts in the table above the reports on the 2,066 files and on 150 packages of the fifth measurement are the same, line by line.
@@ -808,6 +851,8 @@ Release 0.1.7 has the fixes of the fifth to the eighth round. All known answers 
 
 Release 0.1.8 has the fixes of the ninth and the tenth round. All known answers and the new tests pass with Visual C++, as x64 and as 32-bit programs (3 minutes 25 seconds for the Windows job). The release job also runs the commands of the README with the released program. The test with 8,000 files on each side runs on Linux only.
 
+Release 0.1.9 has the fixes of the eleventh to the thirteenth round. All known answers and the new tests pass with Visual C++, as x64 and as 32-bit programs (3 minutes 55 seconds for the Windows job), and the job now checks that a project stays as it is.
+
 The sources are formatted with clang-format 18 and the settings in `.clang-format`.
 
 32-bit files missed their pass mark on 27 December and stay "not checked", see "32-bit files".
@@ -820,12 +865,18 @@ The sources are formatted with clang-format 18 and the settings in `.clang-forma
 | 7 Jan | PE reader, decoder, function limits, CPU table, tests with known answers from MSVC, Clang and MinGW |
 | 9 Jan | Check detection, call paths, function pointers, MinGW start-up code |
 | 10 Jan | Release comparison, exit codes, Action, first working version: done on 26 December |
-| 1 Jan | End of development. Fewer undecided files: tried and dropped. 32-bit files: missed their mark. What is left is bug fixes. |
-| 2 to 4 Jan | Audit and bug fixes only |
-| 5 Jan | Version 3.0.0 at the latest, straight after 0.1.x and only after two clean rounds in a row, and the README finished |
-| 7 Jan, 00:00 | Everything done |
+| 31 Dec | Bug fixes of three audit rounds: 0.1.9 |
+| 7 Jan, 00:00 | 1.0.0, 2.0.0 and 3.0.0, as far as they are ready |
 
-The dates were moved forward twice on 31 December. The number 3.0.0 says that the audit is done, no option or result changes with it.
+## Versions 1.0.0 to 3.0.0
+
+Decided on 31 December. Each of these versions brings one large new thing that somebody who uses the program notices. Fixes, audits and texts get small numbers. A version is released when its tests, a clean audit of the new code and the check that a project stays as it is have passed. The rules for alarms stay frozen in all three.
+
+| Version | What is new | Why |
+|---|---|---|
+| 1.0.0 | The report says where the code comes from: function, source line, object file and library, read from the `.pdb` file or the symbols of MinGW | "function 1480" does not say what to change. In most projects the newer code comes from a library that somebody else built, and its name is the answer. |
+| 2.0.0 | Looks into packages: `.zip` and the formats built on it, such as `.nupkg`, `.whl` and `.vsix` | What people download is a package, and today it has to be unpacked first |
+| 3.0.0 | Runs a program as if the processor were an old one and stops at the first instruction that one lacks | A quarter to a third of the files with newer instructions stay undecided. This settles the paths that a test run reaches. |
 
 The first version is good enough when it gives the same results as the trial on the measured files and all known-answer tests pass.
 
