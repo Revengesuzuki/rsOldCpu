@@ -41,6 +41,7 @@ static long __stdcall handled(EXCEPTION_POINTERS *e) {
     if (code != EXCEPTION_BREAKPOINT && code != EXCEPTION_ACCESS_VIOLATION)
         return EXCEPTION_CONTINUE_SEARCH;
     printf("own %lx\n", code);
+    fflush(stdout);
     if (code == EXCEPTION_BREAKPOINT)
         e->ContextRecord->Rip++;
     else
