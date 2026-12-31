@@ -66,7 +66,7 @@ Addresses are relative to the start of the image, in hexadecimal. In a folder th
           plugins/codec.dll
         cpu: nehalem
 
-The step fails with the exit codes above, and the report is also on the summary page of the run. It downloads the released program and checks its SHA-256 first. It needs a Windows runner. It has only been used from workflows of this repository so far.
+The step fails with the exit codes above, and the report is also on the summary page of the run. It downloads the released program and checks its SHA-256 first. It needs a Windows runner. [rsOldCpu-example](https://github.com/Revengesuzuki/rsOldCpu-example) is a small project that uses it.
 
 | Input | Meaning |
 |---|---|

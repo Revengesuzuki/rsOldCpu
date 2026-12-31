@@ -696,6 +696,38 @@ The files are 4,229 different Windows files, most of them from places that no ro
 
 No alarm rule changed. The round was not clean. The ten rounds found 7, 9, 8, 7, 8, 4, 1, 5, 1 and 13 faults in the program.
 
+### Eleventh round: work that grows with the square, and memory that nobody had set
+
+Twelve findings in the program. Each has a test that fails with the code of the tenth round, eleven in `tests/hostile.cpp` and one in `tests/basic.cpp`.
+
+One could change a report. The end of a function started as whatever was in memory before, because its variable had no first value. Then a jump to another function could count as a jump inside of the same one, and CPU information was followed the wrong way. A build with the address sanitizer named another branch as the check in 48 of 80,000 programs put together at random. The optimised Linux build gave the right result in all of them. The released Windows program could not be compared. 500 real files have the same report from an unoptimised build of the old code and from the new one.
+
+In the other eleven a small file took too long or too much memory:
+
+| File | Before | Now |
+|---|---|---|
+| 1,100,000 functions of one byte and 40,000 sections, 13 MB | 43 s | 4 s |
+| 50,000 calls of a function and then a conditional jump there, 0.3 MB; 200,000 took more than 45 s | 6 s | 0.2 s for 200,000 |
+| 200,000 functions behind one check, 4 MB | 16 s | 1.6 s |
+| Calls that get the address of CPU information, 0.1 MB | more than 45 s | "not checked", 3 s |
+| 60,000 functions behind a path of 200 names with 299 letters, 1.3 MB | more than 6 GB of memory | 0.5 GB, after 200 MB the other paths are cut short |
+| 20,000 functions behind a path of 10,000 steps, 0.6 MB | 26 s | about 1 s, the check is looked for on the last 200 steps |
+| Sections that show the same bytes hundreds of times, 2 MB | more than 6 GB of memory, or more than 45 s | "not checked" at once |
+| A program for the firmware with 26,000 sections, two of them at one address, 2 MB | 4 s, more with more code | "damaged" |
+| A table of relocations that claims 4 GB, 0.2 MB | 5 s | at once |
+| 32-bit: 300,000 functions that nothing calls and one address behind them, 0.6 MB | 12 s | 1 s |
+| 32-bit: 60,000 addresses between bytes that are no code, 1 MB | more than 45 s | at once |
+
+What is left is limited but not fast: programs made by the second generator below still kept it busy for up to 27 seconds.
+
+The Action was used from another repository for the first time, [rsOldCpu-example](https://github.com/Revengesuzuki/rsOldCpu-example), on a standard Windows runner of GitHub (36 seconds). It passed a program and a library, refused the same program built with `/arch:AVX2`, and passed that one with `old`. In the first run the program had "avx2" in its name and was only mentioned, as rule 14 says.
+
+The files are 2,436 different Windows files from places that no round had used, or other files from places used before: packages of npm with native parts (bundlers, database engines, sharp, robotjs, onnxruntime) and of PyPI, libraries inside of Java packages (JavaCPP, LWJGL, RocksDB, zstd), MinGW packages of openSUSE for 32 and 64 bits, packages of MSYS2 for Clang, the virtual machine of Pharo, NASM, Miniconda and the D compiler. Nothing downloaded was run. All of them went through the whole report with `--x86` and `--all`, before and after the changes, and the reports are the same line by line. The largest has 406 MB. None of the 400 slowest files used more than a third of a limit for work.
+
+The new generator makes 64-bit and 32-bit programs with chained unwind entries, TLS callbacks, exports, imports, delayed imports, relocations, jump tables, .NET headers and the message of Go programs, and damages a quarter of them. 80,000 of its programs ran under the address and undefined behaviour sanitizers without a crash, 40,000 of them with the final code. The reports of 140,000 are the same before and after the changes. 1,000 damaged copies of 40 real files ran there too, with and without `--x86`. A second one repeats a few instructions 30,000 or 60,000 times and measures the time. It found the 10,000 steps in the table and showed what is left.
+
+No alarm rule changed. The round was not clean. The eleven rounds found 7, 9, 8, 7, 8, 4, 1, 5, 1, 13 and 12 faults in the program.
+
 ### Speed
 
 `perf` showed two causes. The search for blocks behind a check began anew for each block, and names of called functions were looked up at every call. Now a block that is settled ends the search, and the names are kept. No result changes: apart from the texts in the table above the reports on the 2,066 files and on 150 packages of the fifth measurement are the same, line by line.
@@ -744,7 +776,7 @@ Small decisions:
 
 Known answers pass with MinGW-w64. With Clang at -O3 one of the thirteen answers is weaker, "undecided" for a switch that is only set behind a check. With MSVC all of them pass too, in the Windows job that is started by hand (about 2 minutes). There the program also checks itself and raises no alarm. Damaged input: 1,500 changed copies of one program under the address and undefined behaviour sanitizers, no crash and no hang. That run found an endless loop on damaged section sizes, now fixed. After the fix the comparison with the trial was repeated on the extension batch only (1,925 files), again without a difference.
 
-The action was run on GitHub by the job of release 0.1.0 (36 seconds). It passed a clean program, failed on the test program with unchecked AVX2 code, and passed the same program again with `old` set. Not tried: use from another repository, which is possible since this one is public, and Windows runners outside GitHub.
+The action was run on GitHub by the job of release 0.1.0 (36 seconds). It passed a clean program, failed on the test program with unchecked AVX2 code, and passed the same program again with `old` set. Not tried: Windows runners outside GitHub.
 
 Release 0.1.1 has the fix for tangled files, the branches named for undecided results and the fix for damaged export tables. Its Windows build took 1 minute 39 seconds and all known answers pass with MSVC. `upload-artifact` v7 works there, and the release job downloaded its file and ran the action on it.
 
@@ -774,12 +806,12 @@ The sources are formatted with clang-format 18 and the settings in `.clang-forma
 | 7 Jan | PE reader, decoder, function limits, CPU table, tests with known answers from MSVC, Clang and MinGW |
 | 9 Jan | Check detection, call paths, function pointers, MinGW start-up code |
 | 10 Jan | Release comparison, exit codes, Action, first working version: done on 26 December |
-| 5 Jan | End of development. Fewer undecided files: tried and dropped. 32-bit files: missed their mark. What is left is bug fixes. |
-| 6 Jan on | Audit and bug fixes only |
-| 14 Jan | Version 3.0.0 at the latest, straight after 0.1.x |
-| 17 Jan | README finished |
+| 1 Jan | End of development. Fewer undecided files: tried and dropped. 32-bit files: missed their mark. What is left is bug fixes. |
+| 2 to 4 Jan | Audit and bug fixes only |
+| 5 Jan | Version 3.0.0 at the latest, straight after 0.1.x and only after two clean rounds in a row, and the README finished |
+| 7 Jan, 00:00 | Everything done |
 
-The dates were moved forward on 31 December. The number 3.0.0 says that the audit is done, no option or result changes with it.
+The dates were moved forward twice on 31 December. The number 3.0.0 says that the audit is done, no option or result changes with it.
 
 The first version is good enough when it gives the same results as the trial on the measured files and all known-answer tests pass.
 

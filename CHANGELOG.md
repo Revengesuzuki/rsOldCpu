@@ -2,6 +2,11 @@
 
 The findings behind each version, with the files they were tested on, are in [PLAN.md](PLAN.md).
 
+## Not released yet
+
+- The end of a function was read from memory that nobody had set, so the check named in a report could change from one run to the next.
+- More files made to keep the program busy no longer take minutes or gigabytes. Some of them are "not checked".
+
 ## 0.1.8 (31 December 2026)
 
 - Large files with many jump tables are checked faster, one of 34 MB in 2 seconds instead of 79.
