@@ -1,14 +1,17 @@
 // rsOldCpu: does a Windows release still start on the oldest processor you promise?
 #include "report.hpp"
 #include <algorithm>
-#include <atomic>
+#include <condition_variable>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
+#include <mutex>
 #include <thread>
+#include <tuple>
 #include <utility>
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -177,86 +180,143 @@ static string commonFolder(const vector<Input> &all) {
     return front;
 }
 
-static void byName(vector<Input> &all) {
-    std::sort(all.begin(), all.end(), [](auto &x, auto &y) { return x.name < y.name; });
+static FileReport reportOf(const Input &in, IsaSet has, bool x86, const fs::path &symbols) {
+    FileReport r;
+    try {
+        if (in.fault.empty())
+            return checkFile(in.place, in.name, has, x86, symbols);
+        r.why = in.fault;
+        if (in.fault.rfind("damaged", 0))
+            r.verdict = Verdict::NotChecked;
+    } catch (const std::bad_alloc &) {
+        r.why = "not enough memory, try --jobs 1";
+    } catch (const std::exception &e) {
+        r.why = string("failed: ") + e.what();
+    }
+    r.name = in.name;
+    return r;
 }
 
-static bool collect(const string &arg, vector<Input> &out) {
-    std::error_code e;
-    fs::path p(std::u8string(arg.begin(), arg.end()));
-    if (fs::is_regular_file(p, e)) {
-        const string own = utf8(p.filename());
-        if (!Package::named(own)) {
-            out.push_back({p, own, Package::closed(own) ? notRead : ""});
-            return true;
-        }
-        vector<Input> found;
-        Place place = p;
-        place.around = own;
-        unpack(Bytes(p), "", place, 0, found);
-        const string front = commonFolder(found);
-        for (auto &x : found) {
-            x.name = x.name.empty() ? own : x.name.substr(front.size());
-        }
-        byName(found);
-        out.insert(out.end(), found.begin(), found.end());
-        return true;
+// The reports on one side of the comparison
+struct Side {
+    IsaSet has;
+    unsigned jobs;
+    bool x86;
+    fs::path symbols;
+    struct Checked {
+        FileReport report;
+        string where; // with all folders, for two files with the same name
+        size_t file;  // a package can have two with the same name as well
+    };
+    vector<Checked> all;
+
+    bool add(const string &arg);
+
+  private:
+    struct Wrapped {
+        fs::path path;
+        string name;     // goes in front of the names in it. When it is empty, what they share is left out.
+        fs::path folder; // where NAME begins
+    };
+    static vector<Input> open(const Wrapped &w);
+    void check(vector<Input> files, const vector<Wrapped> &packages);
+};
+
+vector<Input> Side::open(const Wrapped &w) {
+    const string own = utf8(w.path.filename());
+    Place place = w.name.empty() ? w.path : w.folder;
+    place.around = w.name.empty() ? own : w.name;
+    vector<Input> in;
+    try {
+        unpack(Bytes(w.path), w.name, place, 0, in);
+    } catch (const std::bad_alloc &) {
+        in = {{{}, w.name, "not enough memory to unpack it, try --jobs 1"}};
     }
-    if (!fs::is_directory(p, e))
-        return false;
-    vector<Input> found;
-    fs::recursive_directory_iterator it(p, e), end;
-    for (; !e && it != end; it.increment(e)) {
-        const string name = utf8(it->path().lexically_relative(p));
-        std::error_code no;
-        if (Package::named(name) && it->is_regular_file(no)) {
-            Place place = p; // the name begins with that of the package
-            place.around = name;
-            unpack(Bytes(it->path()), name, place, 0, found);
-            if (!found.empty() && !found.back().place.package) // the package itself has a fault
-                found.back().place.path = it->path();
-        } else if (Package::closed(name) && it->is_regular_file(no))
-            found.push_back({it->path(), name, notRead});
-        else if (wanted(*it))
-            found.push_back({it->path(), name, ""});
+    const string front = w.name.empty() ? commonFolder(in) : "";
+    for (auto &x : in) {
+        if (!x.place.package) // the package itself has a fault
+            x.place = w.path;
+        x.name = x.name.empty() ? own : x.name.substr(front.size());
     }
-    byName(found);
-    out.insert(out.end(), found.begin(), found.end());
-    return !e;
+    return in;
 }
 
-static vector<FileReport> checkAll(vector<Input> &in, IsaSet has, unsigned jobs, bool x86,
-                                   const fs::path &symbols) {
-    vector<FileReport> out(in.size());
-    std::atomic<size_t> next = 0;
+// Each thread takes the next file, and opens the next package when there is none. So only a few packages are
+// in memory, and each one goes with the last of its programs.
+void Side::check(vector<Input> files, const vector<Wrapped> &packages) {
+    std::mutex lock;
+    std::condition_variable change;
+    size_t next = 0;
+    unsigned opening = 0;
+    std::reverse(files.begin(), files.end()); // taken from the end
+    auto work = [&] {
+        for (std::unique_lock own(lock);;) {
+            if (!files.empty()) {
+                Input in = std::move(files.back());
+                files.pop_back();
+                own.unlock();
+                Checked done{reportOf(in, has, x86, symbols), in.where(), in.place.file};
+                in = {};
+                own.lock();
+                all.push_back(std::move(done));
+            } else if (next < packages.size()) {
+                const Wrapped &w = packages[next++];
+                opening++;
+                own.unlock();
+                vector<Input> in = open(w);
+                own.lock();
+                files.insert(files.end(), std::make_move_iterator(in.rbegin()),
+                             std::make_move_iterator(in.rend()));
+                opening--;
+                change.notify_all();
+            } else if (opening)
+                change.wait(own);
+            else
+                return;
+        }
+    };
     vector<std::thread> pool;
-    for (unsigned k = 0; k < std::min<size_t>(jobs, in.size()); k++)
-        pool.emplace_back([&] {
-            for (size_t i; (i = next++) < in.size();)
-                try {
-                    // a package goes out of memory with the last of its programs
-                    const Place place = std::exchange(in[i].place, {});
-                    if (in[i].fault.empty())
-                        out[i] = checkFile(place, in[i].name, has, x86, symbols);
-                    else {
-                        out[i].name = in[i].name;
-                        out[i].why = in[i].fault;
-                        if (in[i].fault.rfind("damaged", 0))
-                            out[i].verdict = Verdict::NotChecked;
-                    }
-                } catch (const std::bad_alloc &) {
-                    out[i] = {};
-                    out[i].name = in[i].name;
-                    out[i].why = jobs > 1 ? "not enough memory, try --jobs 1" : "not enough memory";
-                } catch (const std::exception &e) {
-                    out[i] = {};
-                    out[i].name = in[i].name;
-                    out[i].why = string("failed: ") + e.what();
-                }
-        });
+    for (unsigned k = 0; k < jobs; k++)
+        pool.emplace_back(work);
     for (auto &t : pool)
         t.join();
-    return out;
+}
+
+// False when it cannot be read
+bool Side::add(const string &arg) {
+    std::error_code e;
+    const fs::path p(std::u8string(arg.begin(), arg.end()));
+    const size_t had = all.size();
+    vector<Input> files;
+    vector<Wrapped> packages;
+    if (fs::is_regular_file(p, e)) {
+        const string own = utf8(p.filename());
+        if (Package::named(own))
+            packages.push_back({p, "", {}});
+        else
+            files.push_back({p, own, Package::closed(own) ? notRead : ""});
+    } else {
+        if (!fs::is_directory(p, e))
+            return false;
+        fs::recursive_directory_iterator it(p, e), end;
+        for (; !e && it != end; it.increment(e)) {
+            const string name = utf8(it->path().lexically_relative(p));
+            std::error_code no;
+            if (Package::named(name) && it->is_regular_file(no))
+                packages.push_back({it->path(), name, p});
+            else if (Package::closed(name) && it->is_regular_file(no))
+                files.push_back({it->path(), name, notRead});
+            else if (wanted(*it))
+                files.push_back({it->path(), name, ""});
+        }
+        if (e)
+            return false;
+    }
+    check(std::move(files), packages);
+    std::sort(all.begin() + (std::ptrdiff_t)had, all.end(), [](auto &x, auto &y) {
+        return std::tie(x.report.name, x.where, x.file) < std::tie(y.report.name, y.where, y.file);
+    });
+    return true;
 }
 
 static void print(FileReport &r, const FileReport *old, bool all) {
@@ -424,38 +484,40 @@ static int run(vector<string> args) {
         return fail("unknown processor '" + cpu + "', see rsoldcpu cpus");
     if (paths.empty())
         return fail("no file or folder given");
-    vector<Input> files, before;
-    for (auto &p : paths)
-        if (!collect(p, files))
-            return fail("cannot read '" + p + "'");
-    if (!old.empty() && !collect(old, before))
-        return fail("cannot read '" + old + "'");
     const fs::path folder(std::u8string(symbols.begin(), symbols.end()));
     if (std::error_code e; !symbols.empty() && !fs::is_directory(folder, e))
         return fail("no folder '" + symbols + "'");
-    if (files.empty())
+    vector<string> given = paths;
+    if (!old.empty())
+        given.push_back(old);
+    for (auto &p : given) // before the work begins
+        if (std::error_code e; !fs::exists(fs::path(std::u8string(p.begin(), p.end())), e))
+            return fail("cannot read '" + p + "'");
+    Side now{c->has, jobs, x86, folder, {}}, then{c->has, jobs, x86, {}, {}};
+    for (auto &p : paths)
+        if (!now.add(p))
+            return fail("cannot read '" + p + "'");
+    if (now.all.empty())
         return fail("no Windows programs in there");
+    if (!old.empty() && !then.add(old))
+        return fail("cannot read '" + old + "'");
 
-    vector<string> places;
-    for (auto &x : files)
-        places.push_back(x.where());
-    auto now = checkAll(files, c->has, jobs, x86, folder), then = checkAll(before, c->has, jobs, x86, {});
     // one file against one file may have been renamed
-    bool pair = files.size() == 1 && before.size() == 1;
+    const bool pair = now.all.size() == 1 && then.all.size() == 1;
     std::map<Verdict, int> count;
     int problems = 0, named = 0, same = 0, unread = 0;
     bool lost = false;
     std::map<string, int> times; // files from different folders can have the same name
-    for (auto &r : now)
-        times[r.name]++;
+    for (auto &x : now.all)
+        times[x.report.name]++;
     std::map<string, const FileReport *> exact, similar; // the first file with that name
-    for (auto &t : then) {
-        exact.emplace(t.name, &t);
-        similar.emplace(folded(t.name), &t);
+    for (auto &x : then.all) {
+        exact.emplace(x.report.name, &x.report);
+        similar.emplace(folded(x.report.name), &x.report);
     }
-    for (size_t k = 0; k < now.size(); k++) {
-        FileReport &r = now[k];
-        const FileReport *o = pair ? &then[0] : nullptr;
+    for (auto &x : now.all) {
+        FileReport &r = x.report;
+        const FileReport *o = pair ? &then.all[0].report : nullptr;
         if (auto t = exact.find(r.name); !o && t != exact.end())
             o = t->second;
         if (auto t = similar.find(folded(r.name)); !o && t != similar.end())
@@ -473,7 +535,7 @@ static int run(vector<string> args) {
         if (!old.empty() && !o)
             o = &none;
         if (times[r.name] > 1)
-            r.name = places[k];
+            r.name = x.where;
         print(r, o, all);
         count[r.verdict]++;
         lost |= r.verdict == Verdict::Broken;
@@ -490,7 +552,7 @@ static int run(vector<string> args) {
     out("\nOldest processor: %s. %zu files: %d with code that has no check, %d undecided, %d with checks "
         "only, "
         "%d with nothing newer",
-        c->name, now.size(), problems, count[Verdict::Undecided], count[Verdict::Checked],
+        c->name, now.all.size(), problems, count[Verdict::Undecided], count[Verdict::Checked],
         count[Verdict::Nothing]);
     if (count[Verdict::NoCaller])
         out(", %d where nothing calls the newer code", count[Verdict::NoCaller]);
@@ -503,7 +565,7 @@ static int run(vector<string> args) {
     out(".\n");
     if (problems)
         return 1;
-    return lost || unread == (int)now.size() ? 2 : 0;
+    return lost || unread == (int)now.all.size() ? 2 : 0;
 }
 
 #ifdef _WIN32
