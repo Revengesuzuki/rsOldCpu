@@ -137,6 +137,8 @@ int main(int c, char **v) {
         if (!CreateProcessA(v[0], line.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &start, &p))
             return 8;
         WaitForSingleObject(p.hProcess, INFINITE);
+        if (c > 2) // and then this one does
+            printf("%d\n", avx_direct(d, 64));
     }
     if (what == "own") { // breakpoints and faults that the program takes care of
         AddVectoredExceptionHandler(1, handled);
