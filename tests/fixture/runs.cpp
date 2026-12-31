@@ -11,6 +11,7 @@
 #include <thread>
 #include <vector>
 int avx_direct(const int *, int), avx_checked(const int *, int);
+bool halves_survive();
 volatile unsigned mark;
 volatile int one = 1;
 
@@ -34,6 +35,58 @@ static NOINLINE bool avx2() {
         return false;
     cpuid(7, r);
     return r[1] >> 5 & 1;
+}
+
+// Loads the library and gives it back, with its place in memory taken by something else now and then
+static int library(const std::string &file) {
+    using Add = int (*)(const int *, int);
+    int d[64]{}, sum = 0;
+    for (int k = 0; k < 20; k++) {
+        const HMODULE m = LoadLibraryA(file.c_str());
+        const Add checked = m ? (Add)(void *)GetProcAddress(m, "checked") : nullptr;
+        if (!checked)
+            return 7;
+        sum += checked(d, 64);
+        FreeLibrary(m);
+        if (k % 3 == 1) { // this must not meet a breakpoint of the library
+            const auto p =
+                (unsigned char *)VirtualAlloc(m, 0x10000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+            for (int j = 0; p && j < 0x10000; j++)
+                if (p[j])
+                    return 6;
+            if (k % 2 && p)
+                VirtualFree(p, 0, MEM_RELEASE);
+        }
+    }
+    printf("20 times, %d\n", sum);
+    fflush(stdout);
+    const HMODULE m = LoadLibraryA(file.c_str());
+    return ((Add)(void *)GetProcAddress(m, "direct"))(d, 64);
+}
+
+// CPUID tells the number of the processor that it runs on
+static int pinned() {
+    DWORD_PTR own = 0, all = 0;
+    GetProcessAffinityMask(GetCurrentProcess(), &own, &all);
+    std::vector<unsigned> ids;
+    for (int k = 0; k < 64; k++)
+        if (own >> k & 1) {
+            SetThreadAffinityMask(GetCurrentThread(), DWORD_PTR(1) << k);
+            for (int j = 0; j < 20; j++) {
+                unsigned r[4];
+                cpuid(1, r);
+                if (!j)
+                    ids.push_back(r[1] >> 24);
+                else if (ids.back() != r[1] >> 24)
+                    return 5;
+            }
+        }
+    for (size_t a = 0; a < ids.size(); a++)
+        for (size_t b = 0; b < a; b++)
+            if (ids[a] == ids[b])
+                return 4;
+    printf("%d processors\n", (int)ids.size());
+    return 0;
 }
 
 static long __stdcall handled(EXCEPTION_POINTERS *e) {
@@ -93,6 +146,57 @@ int main(int c, char **v) {
     if (what == "arguments") {
         for (int k = 2; k < c; k++)
             printf("[%s]\n", v[k]);
+    }
+    if (what == "library")
+        return library(v[2]);
+    if (what == "swap") {
+        for (int k = 2; k < 4; k++) {
+            if (!CopyFileA(v[k], v[4], FALSE))
+                return 6;
+            const HMODULE m = LoadLibraryA(v[4]);
+            using Add = int (*)(const int *, int);
+            mark = m ? (unsigned)((Add)(void *)GetProcAddress(m, "direct"))(d, 64) : 0;
+            FreeLibrary(m);
+        }
+    }
+    if (what == "copy") { // a program can load Windows a second time, and changed
+        const std::string file = std::string(v[2]) + "/kernelbase.dll";
+        char windows[MAX_PATH]{};
+        GetSystemDirectoryA(windows, MAX_PATH);
+        CreateDirectoryA(v[2], nullptr);
+        CopyFileA((std::string(windows) + "/kernelbase.dll").c_str(), file.c_str(), FALSE);
+        const HMODULE m = LoadLibraryExA(file.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+        const auto ask =
+            m ? (BOOL(WINAPI *)(DWORD))(void *)GetProcAddress(m, "IsProcessorFeaturePresent") : nullptr;
+        printf("copy says %d\n", ask ? ask(40) : 0);
+    }
+    if (what == "pinned")
+        return pinned();
+    if (what == "halves") // of registers that a breakpoint must not touch
+        return halves_survive() ? 0 : 5;
+    if (what == "end") { // in the middle, while others ask
+        for (int k = 0; k < 8; k++)
+            std::thread([] {
+                for (;;)
+                    mark = avx2();
+            }).detach();
+        Sleep(200);
+        if (c > 2)
+            ExitProcess(7);
+        TerminateProcess(GetCurrentProcess(), 7);
+    }
+    if (what == "wait") {
+        puts("waiting");
+        fflush(stdout);
+        Sleep(60000);
+    }
+    if (what == "shadow") {
+        DWORD policy = 0;
+        using Get = BOOL(WINAPI *)(HANDLE, int, void *, SIZE_T);
+        const auto get =
+            (Get)(void *)GetProcAddress(GetModuleHandleA("kernel32"), "GetProcessMitigationPolicy");
+        const BOOL known = get && get(GetCurrentProcess(), 15, &policy, sizeof policy);
+        printf("shadow stack %d, policy %lx\n", known && (policy & 1), policy);
     }
     return what == "fail" ? 3 : 0;
 }
