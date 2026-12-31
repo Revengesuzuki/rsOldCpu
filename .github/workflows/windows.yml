@@ -24,6 +24,20 @@ jobs:
           New-Item -ItemType Directory -Force $folder | Out-Null
           Copy-Item build\Release\rsoldcpu.exe "$folder\copy.exe"
           build\Release\rsoldcpu.exe check long
+      # packages made by Windows give the same report as their files
+      - run: |
+          $tool = "build\Release\rsoldcpu.exe"
+          New-Item -ItemType Directory packed | Out-Null
+          Copy-Item build\tests\Release\asks.exe, build\tests\Release\silent.exe, build\tests\Release\silent.pdb packed
+          Compress-Archive packed\* packed.zip
+          tar -czf packed.tar.gz packed
+          $files = & $tool check packed --all
+          foreach ($package in "packed.zip", "packed.tar.gz") {
+            if (Compare-Object $files (& $tool check $package --all)) { throw "$package has another report" }
+            if ($LASTEXITCODE -ne 1) { throw "exit code $LASTEXITCODE" }
+          }
+          $files | Select-Object -Last 1
+          exit 0 # not the code of the program
       # it reads a project, changes nothing in it and starts nothing from it
       - run: |
           $places = "my project", "outside", "home", "temporary"
@@ -32,6 +46,7 @@ jobs:
           $tool = (Resolve-Path "tool folder\rsoldcpu.exe").Path
           Copy-Item build\tests\Release\silent.exe "my project\app.exe"
           Copy-Item build\tests\Release\silent.pdb "my project"
+          Copy-Item packed.zip, packed.tar.gz "my project"
           Copy-Item build\tests\Release\asks.exe "my project\sub\çalış 日本.dll"
           Copy-Item build\tests\Release\asks.exe outside\other.dll
           cmd /c mklink /J "my project\link" outside | Out-Null
