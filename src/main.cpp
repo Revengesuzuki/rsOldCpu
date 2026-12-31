@@ -1,5 +1,6 @@
 // rsOldCpu: does a Windows release still start on the oldest processor you promise?
 #include "report.hpp"
+#include "run.hpp"
 #include <algorithm>
 #include <condition_variable>
 #include <cstdarg>
@@ -25,6 +26,7 @@ namespace fs = std::filesystem;
 
 static const char usage[] =
     "rsoldcpu check FILE_OR_FOLDER... [options]\n"
+    "rsoldcpu run [--cpu NAME] [--all] [--symbols PATH] PROGRAM [ITS ARGUMENTS]\n"
     "rsoldcpu cpus\n"
     "\n"
     "Lists code that needs a newer processor than the oldest one you support, and says whether a CPU check\n"
@@ -421,6 +423,32 @@ static int fail(const string &m) {
     return 2;
 }
 
+// Everything behind the program belongs to it
+static int runCommand(const vector<string> &args) {
+    Run r;
+    string cpu = "windows10", symbols;
+    size_t k = 1;
+    for (; k < args.size() && args[k].size() > 1 && args[k][0] == '-'; k++) {
+        const string &a = args[k];
+        if (a == "--all")
+            r.all = true;
+        else if (a != "--cpu" && a != "--symbols")
+            return fail("unknown option '" + a + "' in front of the program");
+        else if (++k >= args.size() || args[k].empty())
+            return fail(a + " needs a value");
+        else
+            (a == "--cpu" ? cpu : symbols) = args[k];
+    }
+    r.cpu = findCpu(cpu);
+    if (!r.cpu)
+        return fail("unknown processor '" + cpu + "', see rsoldcpu cpus");
+    if (k >= args.size())
+        return fail("no program given");
+    r.command.assign(args.begin() + (std::ptrdiff_t)k, args.end());
+    r.symbols = fs::path(std::u8string(symbols.begin(), symbols.end()));
+    return runAs(r, [](const string &s) { show(stdout, s), fflush(stdout); }, fail);
+}
+
 static int run(vector<string> args) {
     if (args.empty() || args[0] == "--help" || args[0] == "-h" || args[0] == "help") {
         fputs(usage, args.empty() ? stderr : stdout);
@@ -440,6 +468,8 @@ static int run(vector<string> args) {
                 c.has ? isaNames(c.has).c_str() : "nothing newer");
         return 0;
     }
+    if (args[0] == "run")
+        return runCommand(args);
     if (args[0] != "check")
         return fail("unknown command '" + args[0] + "', see rsoldcpu --help");
     vector<string> paths;
@@ -571,8 +601,11 @@ static int run(vector<string> args) {
 #ifdef _WIN32
 int wmain(int argc, wchar_t **argv) {
     vector<string> args;
-    for (int k = 1; k < argc; k++)
-        args.push_back(utf8(fs::path(argv[k])));
+    for (int k = 1; k < argc; k++) {
+        // paths get "/", and what belongs to another program stays as it is
+        const auto s = fs::path(argv[k]).u8string();
+        args.push_back(k > 1 && args[0] == "run" ? string(s.begin(), s.end()) : utf8(fs::path(argv[k])));
+    }
 #else
 int main(int argc, char **argv) {
     vector<string> args(argv + 1, argv + argc);

@@ -50,6 +50,9 @@ struct FileReport {
 
 const char *resultName(Result r);
 string printable(string name);
+string disassemble(const Image &image, u32 rva);
+// The part of a file that belongs to the program, and the SIZE of all of it
+bool readFile(std::istream &in, vector<u8> &out, u64 &size);
 // X86: also check 32-bit files, whose rules missed the accuracy target
 // FOLDER: where else to look for .pdb files
 FileReport checkFile(const Place &place, const string &name, IsaSet has, bool x86 = false,
