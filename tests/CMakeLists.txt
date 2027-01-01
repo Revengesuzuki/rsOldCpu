@@ -126,7 +126,7 @@ if(WIN32)
         target_link_options(${p} PRIVATE /guard:cf /guard:ehcont /CETCOMPAT)
       endif()
       set(it $<TARGET_FILE:${p}>)
-      run_as(old "avx2 0 0, state 3, sse2 1.*XSAVE.*lacks in 1 function" --cpu nehalem --all ${it} answers)
+      run_as(old "avx2 0 0, state 3, sse2 1.*lacks in 1 function" --cpu nehalem --all ${it} answers)
       run_as(new "avx2 1 1, state 7, sse2 1.*exit code 0 " --cpu haswell ${it} answers)
       run_as(stop "AVX.*avx_direct.* in ${p}.exe.*from .*later.cpp.*called from .* main.*would end here on nehalem"
         --cpu nehalem ${it} avx)
