@@ -129,7 +129,7 @@ Without it the report has addresses only, and a note names the missing `.pdb` fi
           plugins/codec.dll
         cpu: nehalem
 
-The step fails with the exit codes above, and the report is also on the summary page of the run. It downloads the released program and checks its SHA-256 first. It needs a Windows runner. [rsOldCpu-example](https://github.com/Revengesuzuki/rsOldCpu-example) is a small project that uses it.
+The step fails with the exit codes above, and the report is also on the summary page of the run. It downloads the released program and checks its SHA-256 first. It needs a Windows runner.
 
 | Input | Meaning |
 |---|---|
