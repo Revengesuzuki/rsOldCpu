@@ -1,6 +1,6 @@
 # Rules
 
-These are the rules of the frozen trial that [PLAN.md](../PLAN.md) measures. The program must give the same results. A change to a rule needs a new measurement on files that were not used to find the change.
+These are the rules of the frozen trial that [PLAN.md](../PLAN.md) measures. The program must give the same results. A change to a rule needs a new measurement on files that were not used to find the change. Version 3.1.0 corrects two places where the program did not do what rules 7 and 10 mean. The reports on 559 packages and 245 single files stayed the same.
 
 Each use of a newer instruction gets a level:
 
@@ -35,11 +35,11 @@ Each use of a newer instruction gets a level:
    Imported functions count by name (`cpu_has_x`, `GetChosenTarget`). Bits or a small level that come from another module and guard newer code make the file one that asks about the CPU.
 5. A block is checked when some set of answers to the CPU tests keeps it from running.
 6. A conditional jump on a CPU flag that leaves the function counts as a check for its target.
-7. A compare with a variable nothing in the file writes is decided from its initial value. An address taken up to 15 bytes in front of it spoils this, unless another variable is written in between. A spoiled compare of a zero switch with zero still counts as a check.
+7. A compare with a variable nothing in the file writes is decided from its initial value, of which as many bytes count as the compare reads. Before version 3.1.0 it was always four. An address taken up to 15 bytes in front of it spoils this, unless another variable is written in between. A spoiled compare of a zero switch with zero still counts as a check.
    A switch that is only ever set behind a check counts as CPU information.
 8. Pointer tables take the level of the code that reads them. A table picked with a CPU value counts as checked.
 9. An exported function that the file also uses itself takes its level from that use.
-10. `IsProcessorFeaturePresent(23)` is about fast fail, not instructions, and is ignored.
+10. `IsProcessorFeaturePresent(23)` is about fast fail, not instructions, and is ignored. `ExIsProcessorFeaturePresent` and `RtlIsProcessorFeaturePresent` are the same function for drivers, and `RtlGetEnabledExtendedFeatures` is another name of `GetEnabledXStateFeatures`. These three came with version 3.1.0.
 11. TZCNT is ignored because old CPUs run it as BSF.
 12. A file that never asks about the CPU raises an alarm for L4, L3 and L2, unless it has at least twice as many checked uses of the same instruction set. Those checks belong to the standard library, and a lone use next to them is more likely a check the analysis lost. L-1 raises no alarm.
 13. A file that asks raises an alarm only for an open path from start-up: direct calls with no branch on the way that might be a feature test, or two such call steps right above the function. Callers that contain newer code themselves do not count as a step. Bit tests, switches, small values compared for equality, small results of calls and compares with a stored level might be feature tests. Pointer checks, loop bounds and results of Windows functions are not. Functions with AVX-512 are left out, nobody uses it as the lowest level.
