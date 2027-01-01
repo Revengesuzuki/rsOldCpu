@@ -15,17 +15,17 @@ int main(int argc, char **argv) {
         int word, bit;
     };
     const Bit bits[] = {
-        {SSE3, 1, 0, 2, 0},           {PCLMUL, 1, 0, 2, 1},        {SSSE3, 1, 0, 2, 9},
-        {FMA, 1, 0, 2, 12},           {CX16, 1, 0, 2, 13},         {SSE41, 1, 0, 2, 19},
-        {SSE42, 1, 0, 2, 20},         {MOVBE, 1, 0, 2, 22},        {POPCNT, 1, 0, 2, 23},
-        {AES, 1, 0, 2, 25},           {AVX, 1, 0, 2, 27},          {AVX, 1, 0, 2, 28},
-        {F16C, 1, 0, 2, 29},          {RDRAND, 1, 0, 2, 30},       {BMI1, 7, 0, 1, 3},
-        {AVX2, 7, 0, 1, 5},           {BMI2, 7, 0, 1, 8},          {AVX512, 7, 0, 1, 16},
-        {RDSEED, 7, 0, 1, 18},        {ADX, 7, 0, 1, 19},          {SHA, 7, 0, 1, 29},
-        {AVX512, 7, 0, 1, 31},        {GFNI, 7, 0, 2, 8},          {VAES, 7, 0, 2, 9},
-        {VPCLMUL, 7, 0, 2, 10},       {AVXVNNI, 7, 1, 0, 4},       {LZCNT, 0x80000001, 0, 2, 5},
-        {SSE4A, 0x80000001, 0, 2, 6}, {XOP, 0x80000001, 0, 2, 11}, {XOP, 0x80000001, 0, 2, 16},
-        {AVX, 13, 0, 0, 2},           {AVX512, 13, 0, 0, 5}};
+        {SSE3, 1, 0, 2, 0},          {PCLMUL, 1, 0, 2, 1},         {SSSE3, 1, 0, 2, 9},
+        {FMA, 1, 0, 2, 12},          {CX16, 1, 0, 2, 13},          {SSE41, 1, 0, 2, 19},
+        {SSE42, 1, 0, 2, 20},        {MOVBE, 1, 0, 2, 22},         {POPCNT, 1, 0, 2, 23},
+        {AES, 1, 0, 2, 25},          {AVX, 1, 0, 2, 28},           {F16C, 1, 0, 2, 29},
+        {RDRAND, 1, 0, 2, 30},       {BMI1, 7, 0, 1, 3},           {AVX2, 7, 0, 1, 5},
+        {BMI2, 7, 0, 1, 8},          {AVX512, 7, 0, 1, 16},        {RDSEED, 7, 0, 1, 18},
+        {ADX, 7, 0, 1, 19},          {SHA, 7, 0, 1, 29},           {AVX512, 7, 0, 1, 31},
+        {GFNI, 7, 0, 2, 8},          {VAES, 7, 0, 2, 9},           {VPCLMUL, 7, 0, 2, 10},
+        {AVXVNNI, 7, 1, 0, 4},       {LZCNT, 0x80000001, 0, 2, 5}, {SSE4A, 0x80000001, 0, 2, 6},
+        {XOP, 0x80000001, 0, 2, 11}, {XOP, 0x80000001, 0, 2, 16},  {AVX, 13, 0, 0, 2},
+        {AVX512, 13, 0, 0, 5}};
     auto ask = [](const Answers &a, u32 leaf, u32 part, int word, u32 real) {
         u32 r[4] = {real, real, real, real};
         a.cpuid(leaf, part, r);
@@ -47,6 +47,10 @@ int main(int argc, char **argv) {
             CHECK(a.state(0x600e7) == (c.has >> AVX512 & 1 ? 0xe7u : c.has >> AVX & 1 ? 7u : 3u));
             CHECK(a.feature(40) == int(c.has >> AVX2 & 1) && a.feature(39) == int(c.has >> AVX & 1));
             CHECK(a.feature(10) == -1);
+            // XSAVE is in every processor with AVX, and in Goldmont and Tremont
+            const bool saves =
+                c.has >> AVX & 1 || string(c.name) == "goldmont" || string(c.name) == "tremont";
+            CHECK((ask(a, 1, 0, 2, ~0u) >> 26 & 3) == (saves ? 3u : 0u) && a.feature(17) == int(saves));
         }
 
     if (argc > 1) { // asks.cpp and fast.cpp

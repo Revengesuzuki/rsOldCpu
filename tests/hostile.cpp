@@ -692,6 +692,51 @@ int main(int argc, char **argv) {
         const Module m(Place(std::filesystem::path("made.exe")), "x", 0, {});
         CHECK(m.stops.empty() && m.unsure == 1);
     }
+    { // An AVX instruction, and a jump into the middle of it. CHECK takes neither, and a run has to stop
+      // there.
+        const Data c{0x75, 2, 0xc5, 0xfc, 0x58, 0xc0, 0x90, 0x90, 0xc3};
+        CHECK(check(listed({{first, code, &c}}, {{first, first + 9}})).findings.empty());
+        const Module m(Place(std::filesystem::path("made.exe")), "x", 0, {});
+        CHECK(m.stops.size() == 1 && m.stops.count(first + 2));
+    }
+    { // A switch of one, two and eight bytes that starts as 1 and that nothing writes. What lies behind it is
+      // something else, and so is the upper half of the large one, which makes it another number.
+        struct {
+            Data compare, value;
+            bool runs;                                                             // the code behind "je"
+        } const kinds[] = {{{0x80, 0x3d}, {1, 7, 7, 7, 0, 0, 0, 0}, true},         // cmp byte [switch], 1
+                           {{0x66, 0x83, 0x3d}, {1, 0, 7, 7, 0, 0, 0, 0}, true},   // cmp word [switch], 1
+                           {{0x48, 0x83, 0x3d}, {1, 0, 0, 0, 1, 0, 0, 0}, false}}; // cmp qword [switch], 1
+        for (auto &kind : kinds) {
+            Data c = kind.compare, d(0x1000);
+            std::copy(kind.value.begin(), kind.value.end(), d.begin() + 0x100);
+            put(c, first + 0x1100 - (first + (u32)c.size() + 5));
+            put(c, {1, 0x74, 1, 0xc3}); // je, or return
+            put(c, {0xc5, 0xfc, 0x58, 0xc0, 0xc3});
+            const FileReport r = check(listed({{first, code, &c}, {first + 0x1000, writable, &d}},
+                                              {{first, first + (u32)c.size()}}));
+            CHECK(r.findings.size() == 1 &&
+                  r.findings[0].result == (kind.runs ? Result::NoCheck : Result::CheckFound));
+        }
+    }
+    // A driver, a program and a part of Windows that ask about the processor in front of AVX
+    for (const char *name : {"IsProcessorFeaturePresent", "ExIsProcessorFeaturePresent",
+                             "RtlIsProcessorFeaturePresent", "RtlGetEnabledExtendedFeatures"}) {
+        const u32 data = first + 0x1000;
+        Data c{0x48, 0x83, 0xec, 0x28, 0xb9, 39, 0, 0, 0, 0xff, 0x15}, d(0x1000); // mov ecx, 39; call [name]
+        put(c, data - (first + 15));
+        put(c, {0x85, 0xc0, 0x74, 4, 0xc5, 0xfc, 0x58, 0xc0}); // test eax, eax; je; vaddps
+        put(c, {0x48, 0x83, 0xc4, 0x28, 0xc3});
+        auto word = [&](size_t o, u32 v) { memcpy(&d[o], &v, 4); };
+        word(0, data + 0x100);
+        word(0x80 + 12, data + 0x200);
+        word(0x80 + 16, data);
+        strcpy((char *)&d[0x102], name);
+        strcpy((char *)&d[0x200], "ntoskrnl.exe");
+        const FileReport r = check(listed({{first, code, &c}, {data, writable, &d}},
+                                          {{first, first + (u32)c.size()}}, {{1, data + 0x80, 40}}));
+        CHECK(r.findings.size() == 1 && r.findings[0].result == Result::CheckFound);
+    }
     if (!bad)
         puts("ok");
     return bad;
