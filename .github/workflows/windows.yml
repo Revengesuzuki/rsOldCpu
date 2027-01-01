@@ -13,7 +13,10 @@ jobs:
       - run: cmake --build build --config Release --parallel
       - run: ctest --test-dir build -C Release --output-on-failure
       # says whether this computer has shadow stacks; the tests guarded_* are worth more if it does
-      - run: build\tests\Release\guarded.exe shadow
+      - run: |
+          build\tests\Release\guarded.exe shadow
+          $me = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
+          "administrator: " + $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
       # the test programs once more as 32-bit programs
       - run: cmake -S . -B build32 -A Win32
       - run: cmake --build build32 --config Release --parallel
@@ -26,6 +29,12 @@ jobs:
           New-Item -ItemType Directory -Force $folder | Out-Null
           Copy-Item build\Release\rsoldcpu.exe "$folder\copy.exe"
           build\Release\rsoldcpu.exe check long
+          if ($LASTEXITCODE -ne 0) { throw "exit code $LASTEXITCODE" }
+          Copy-Item build\tests\Release\runs.exe "$folder\runs.exe"
+          $lines = build\Release\rsoldcpu.exe run --cpu nehalem "$folder\runs.exe" avx
+          $lines
+          if ($LASTEXITCODE -ne 1 -or "$lines" -notmatch "would end here") { throw "exit code $LASTEXITCODE" }
+          exit 0
       # packages made by Windows give the same report as their files
       - run: |
           $tool = "build\Release\rsoldcpu.exe"
