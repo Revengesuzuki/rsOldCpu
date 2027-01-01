@@ -2,6 +2,21 @@
 
 The findings behind each version, with the files they were tested on, are in [PLAN.md](PLAN.md).
 
+## 3.1.0 (1 January 2027)
+
+Fixes only. This is the last version with changes that were planned.
+
+- A driver that asks Windows about the processor with `ExIsProcessorFeaturePresent` no longer gets a wrong alarm. The names `RtlIsProcessorFeaturePresent` and `RtlGetEnabledExtendedFeatures` are known as well.
+- Code behind a switch of one, two or eight bytes that nothing writes is judged by the whole value of the switch and nothing else. Before, code that always runs could come out as "check found", and the other way round.
+- `run` stops a program that uses XGETBV on a processor without it. Before, such a program passed.
+- `run` also stops in code that `check` leaves out: where two readings of the same bytes disagree, and in `pow()` of the Microsoft runtime.
+- `run` as Goldmont or Tremont says that there is XSAVE, as those processors do.
+- `run` starts programs behind a path of more than 260 characters.
+- `run` says so when a program ends with an illegal instruction that the report does not know, and no longer says that places cannot be watched when a program has just been ended.
+- A `.zip` in several parts is "not checked" and no longer "damaged".
+- The action refuses a value for `strict` that is neither true nor false, and takes `True` and `TRUE`. Before, these turned it off without a word.
+- "1 file" and "1 function" instead of "1 files" and "1 functions".
+
 ## 3.0.0 (31 December 2026)
 
 - `rsoldcpu run --cpu nehalem app.exe` starts a program that believes it is on an old processor, and says where it gets to an instruction that this one lacks: function, source line, library, and the calls that led there. With `--all` it goes on and lists every such function. Windows only, 64-bit programs.
