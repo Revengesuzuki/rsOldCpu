@@ -259,6 +259,9 @@ int main(int argc, char **argv) {
     const Package folders{Bytes(zip({{"a/", ""}, {"a\\b.dll", program}}))};
     CHECK(folders.files.size() == 1 && folders.files[0].name == "a/b.dll");
     CHECK(Package{Bytes(zip({}))}.fault.empty());
+    string last = zip({}); // of three files that belong together
+    last[last.rfind("PK\x05\x06") + 4] = 2;
+    CHECK(Package{Bytes(last)}.fault.find("the last part") == 0);
 
     // cut off, empty, or something else
     const string stream = gzip(tar(files));

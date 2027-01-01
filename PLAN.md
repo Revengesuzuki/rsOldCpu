@@ -243,9 +243,9 @@ The small test program with known answers now gives the expected result for all 
 - In a file that asks about the CPU and is built with MSVC, code called directly from `main` is undecided. The runtime has branches of its own in front of `main`, and rule 13 wants two free call steps.
 - A loop that ends with a compare for equality looks like a possible feature test. In a file that asks about the CPU, code behind such a loop in the same function is undecided instead of an alarm. The test programs built with MSVC and Clang showed it. Changing the rule needs a new measurement, so it stays for now.
 - A check for the wrong feature, such as testing SSE4.1 and then using AVX, still counts as a check.
-- Rule 7 reads the initial value of a switch as four bytes, also when the compare takes one or two. If a one-byte switch starts as 1, nothing writes it and the byte behind it is not zero, code that always runs comes out as "check found". Found on 27 December with a test program. Reading the right size changes no line of the report on 2,117 files, but the rules are frozen, so it stays.
+- Rule 7 reads the initial value of a switch as four bytes, also when the compare takes one or two. If a one-byte switch starts as 1, nothing writes it and the byte behind it is not zero, code that always runs comes out as "check found". Found on 27 December with a test program. Reading the right size changes no line of the report on 2,117 files. Corrected in 3.1.0.
 - A program that looks at the processor when it starts and then refuses to run has all its code behind a check, so it counts as checked. Only the .NET message (rule 16) and the one of Go programs (a note) are recognised.
-- A driver can ask Windows about the processor with `ExIsProcessorFeaturePresent`. The rules only know the name that ordinary programs use, `IsProcessorFeaturePresent`, so such a driver gets a wrong alarm. Found on 27 December with a driver built for this. None of the 122 drivers in the fifth round uses the function. The rules are frozen, so it stays.
+- A driver can ask Windows about the processor with `ExIsProcessorFeaturePresent`. The rules only know the name that ordinary programs use, `IsProcessorFeaturePresent`, so such a driver gets a wrong alarm. Found on 27 December with a driver built for this. None of the 122 drivers in the fifth round uses the function. Corrected in 3.1.0.
 - Code that only runs after an exception, such as a `catch` block, is not read in programs from GCC, Clang and Rust. The way there is in the exception tables, which the program does not follow. A test program with AVX2 in a `catch` block passes with "nothing newer found". Found on 31 December. Reading that code would change the rules, so it stays and the README says it.
 - Entries of the unwind table can lie inside of each other. Two of 4,393 files have such a table, and there a part of the code is not read. The function limits belong to rule 1, so only the share in the report was corrected.
 - The older compilers of Intel put the cases of a `switch` into a table of one or two bytes for each. The program does not follow such tables. In one package built that way 336 libraries have between 37% and 84% of their code read. Found on 31 December. Following them would change the rules, so it stays.
@@ -845,7 +845,7 @@ How it was tried:
 
 Findings on the way, all in code that no release has: `.tar` files with links that have a size, with long lists of holes, with sizes in front of the head or with checksums of old programs were "damaged", a `.zip` with something between its list and its end was as well, all packages of a folder were in memory at once, so some of the last ones were "too large", a package without programs could take the place of the file in front of it in the list, and a name that is not UTF-8 would have stopped the Windows program. `tests/packages.cpp` has all of these but the one about memory, and the program ran under the thread sanitizer with six threads.
 
-Not tried: packages of more than 4 GB, only small ones in the form for those; `.zip` files in several parts.
+A `.zip` of 4.5 GB was tried for 3.1.0, and both programs in it were found, one in front of 4.5 GB of other data and one behind.
 
 ### Version 3.0.0: run as on an old processor
 
@@ -919,7 +919,31 @@ The first two sets of packages, 408 of them today, were compared again after the
 
 `check` was compared with 2.0.0 again: 2,898 files with `--all --x86`, 1,740 files with `--cpu nehalem --strict --x86` and 353 files in the packages of a third set, with the same reports line by line.
 
-Not tried: Windows on ARM, `run` with drivers, with programs that have the right of an administrator, and with programs that look for debuggers.
+Not tried: Windows on ARM, `run` with drivers, and with programs that look for debuggers. The Windows job prints that it runs as an administrator, so `run` was tried with those rights.
+
+### Version 3.1.0: what was left to correct
+
+Decided on 1 January 2027: all known faults are corrected in one version, nothing new is added, and then the project is finished. There were no open issues. The list came from the README, "Other known gaps" above, the notes of the rounds and one more reading of the whole source.
+
+| Fault | Shown by |
+|---|---|
+| A switch of one or two bytes was read as four (rule 7), and one of eight bytes as well | `tests/hostile.cpp`, fails with 3.0.0 |
+| `ExIsProcessorFeaturePresent` and two more names for the same questions were unknown (rule 10) | `tests/hostile.cpp`, fails with 3.0.0 |
+| `run` did not watch `pow()` of the Microsoft runtime and code that something else was read over | `tests/hostile.cpp` for the second, fails with 3.0.0. `pow()` takes the same way and has no test of its own. |
+| `run` answered XGETBV on processors that do not have it | `runs_xgetbv`. The old test program did this itself. |
+| `run` said that Goldmont and Tremont have no XSAVE | `tests/pretend.cpp` |
+| `run` did not start programs behind a long path | the Windows job. In Wine it still does not work, because Wine has the limit. |
+| "used nothing that nehalem lacks" after an illegal instruction | `runs_illegal` |
+| "places cannot be watched" for a program that another one ends while it starts | seen in the fourth round, gone in 7 runs |
+| A `.zip` in several parts was "damaged" | `tests/packages.cpp` |
+| The action took `strict: True` for false | read |
+| "1 files", "1 functions" | `packed_alone` |
+
+Rules 7 and 10 had been frozen. These two places did not do what the rules mean, so they count as faults and not as new rules. They change no line of the reports on 419 packages (`--all --x86`), another 140 (`--all --x86`) and 245 single files (`--all --strict --cpu nehalem`), compared with 3.0.0. A fourth comparison, with 268 packages, ran out of memory and was not repeated.
+
+Also tried after the changes: 3,000 damaged packages and 700 damaged programs under the sanitizers, 800 runs in Wine with 12 at a time, the program from 16 libraries as 8 processors, and the check that a project stays as it is.
+
+Still limits, because they would need new abilities or other rules: code that only runs after an exception in programs from GCC, Clang and Rust; tables of one or two bytes from old compilers of Intel; function pointers inside of a code section; functions without an entry in any table in programs linked with `/FIXED`; entries of the unwind table that lie inside of each other. The Visual C++ job prints 74 warnings about shorter numbers in the older files. They were not gone through one by one.
 
 ### Speed
 
@@ -1007,6 +1031,7 @@ The sources are formatted with clang-format 18 and the settings in `.clang-forma
 | 31 Dec | Names and origins: 1.0.0 |
 | 31 Dec | Packages: 2.0.0 |
 | 31 Dec | Run as on an old processor: 3.0.0 |
+| 1 Jan | Corrections: 3.1.0. The project is finished. |
 
 ## Versions 1.0.0 to 3.0.0
 

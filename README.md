@@ -4,7 +4,7 @@ Does your Windows release still start on the oldest processor you promise?
 
 A build can pick up newer CPU instructions without anyone deciding it: a compiler flag, a library update, a build machine that tunes for itself. The program then dies with "illegal instruction" on older machines and works on yours. rsOldCpu reads the finished `.exe` and `.dll` files, lists functions that need a newer processor, says whether a CPU check stands in front of them and which library brought them. It looks into packages such as `.zip`, `.nupkg`, `.whl` and `.vsix` too. `check` never runs the files. `run` starts a program as if the processor were an old one, and stops where that one would.
 
-Status: version 3.0.0 is the current release. What changed is in [CHANGELOG.md](CHANGELOG.md), what comes next in [PLAN.md](PLAN.md).
+Status: version 3.1.0 is the current release, and the program is finished. No new features are planned. What changed is in [CHANGELOG.md](CHANGELOG.md), and how it was made and tested in [PLAN.md](PLAN.md).
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/how-light.webp"><img width="100%" src="docs/images/art/how-dark.webp" alt="Three steps. Name the oldest processor you promise. The finished files are read, never run. Functions that need a newer one are listed."></picture>
 
@@ -32,7 +32,7 @@ Example, a small test program with a library that was built for AVX2, cut to the
           libcodec.a               AVX, AVX2: 5 without a check
       decoded 88.9% of the listed code, 138 functions, 4 with a jump table that could not be followed
 
-    Oldest processor: windows10. 1 files: 1 with code that has no check, 0 undecided, 0 with checks only, 0 with nothing newer.
+    Oldest processor: windows10. 1 file: 1 with code that has no check, 0 undecided, 0 with checks only, 0 with nothing newer.
 
 Addresses are relative to the start of the image, in hexadecimal. In a folder the program looks at files ending in `.exe`, `.dll`, `.pyd`, `.node`, `.ocx`, `.cpl`, `.scr`, `.ax`, `.drv` and `.sys`, and at every other file that starts as a Windows program does, such as a Ruby extension that ends in `.so`. A folder behind a link has to be named.
 
@@ -59,7 +59,7 @@ A package can stand wherever a file or a folder can, and packages in a folder ar
 
 - A file in a package has the name of the package in front of its own: `tools.zip/bin/app.exe`. When you name the package itself, that part is left out, and so is a folder that all programs in it share, such as `app-2.1/`. That way two releases can be compared.
 - A `.pdb` file in the package counts as lying next to the program.
-- `.7z`, `.rar`, `.cab`, `.msi`, `.tar.xz`, `.tar.bz2` and `.tar.zst`, files with a password, and files in a `.zip` that were packed with another method than "deflate" are "not checked". Unpack those first. An installer that ends in `.exe` is not opened.
+- `.7z`, `.rar`, `.cab`, `.msi`, `.tar.xz`, `.tar.bz2` and `.tar.zst`, files with a password, files in a `.zip` that were packed with another method than "deflate", and a `.zip` in several parts are "not checked". Unpack those first. An installer that ends in `.exe` is not opened.
 - Each file can have 1.5 GB when it is unpacked, and a package 2 GB and 50 times its own size, with 10 KB counted for each name in it. What goes beyond is "not checked".
 
 ### Run it on an old processor
@@ -97,9 +97,9 @@ The program really runs, with everything it does to files and to the network, an
 - Before a file runs it is read as with `check`, which takes a minute for a very large one. Newer instructions in code that was not found then are missed. When such code may also ask for the processor, a note says so.
 - The programs it starts are waited for, also after the first one has ended.
 - Code that asks in other ways gets the answers of this computer: from the memory that Windows shares with every program, or through a driver. The number of the model is one that fits to the sets, the maker and the count of cores are those of this computer.
-- XGETBV is answered, although a Nehalem does not have this instruction either. A program has to look at CPUID before it uses it.
+- XGETBV came with AVX, so a program that uses it on a Nehalem without a look at CPUID is stopped there as well. The report calls it XSAVE. `check` does not look for it.
 - Code that the program makes while it runs, as .NET and JavaScript do, gets the right answers and is not watched.
-- The watched places get a breakpoint in memory, as in a debugger. A program that looks for debuggers, or copies or compares its own code, can behave differently. The file on the disk does not change.
+- The watched places get a breakpoint in memory, as in a debugger. A program that looks for debuggers, or copies or compares its own code, can behave differently, and this was not tried. The file on the disk does not change.
 
 ### Which library is it?
 
@@ -122,7 +122,7 @@ Without it the report has addresses only, and a note names the missing `.pdb` fi
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/action-light.webp"><img align="right" width="110" src="docs/images/art/action-dark.webp" alt=""></picture>
 
-    - uses: Revengesuzuki/rsOldCpu@v3.0.0
+    - uses: Revengesuzuki/rsOldCpu@v3.1.0
       with:
         path: |
           build/Release
@@ -137,7 +137,7 @@ The step fails with the exit codes above, and the report is also on the summary 
 | `cpu` | As `--cpu`, default `windows10` |
 | `old` | As `--old`. Your workflow has to fetch the previous release first. |
 | `symbols` | As `--symbols` |
-| `strict` | `true` for `--strict` |
+| `strict` | `true` for `--strict`, default `false` |
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/divider-light.webp"><img width="100%" src="docs/images/art/divider-dark.webp" alt=""></picture>
 
@@ -160,7 +160,7 @@ The rules were frozen and then measured on 1,459 packages that nobody had looked
 - TZCNT is not reported. Older processors run it as BSF, which gives another result when the input is zero.
 - A file that was cut off, has empty parts or was copied as text is reported as damaged. Single changed bytes in the code are not noticed.
 - A program that looks at the processor when it starts and then refuses to run counts as checked, although it does not start. For Go programs built with `GOAMD64=v2` or higher a note says so.
-- Drivers and EFI programs are read like other files. None of the 208 that were tried raised an alarm, so how often one would be wrong is not known. A driver that asks with `ExIsProcessorFeaturePresent` gets a wrong one.
+- Drivers and EFI programs are read like other files. None of the 208 that were tried raised an alarm, so how often one would be wrong is not known.
 - An installer is checked as the program it is. What it unpacks is not looked at.
 - Pentium and Celeron models often lack AVX although their family has it. Choose `nehalem` or `westmere` for those.
 - 32-bit, ARM64, ARM64EC, .NET and packed files (UPX, Petite, VMProtect and others of their kind) are reported as not checked. So are files where most of the code cannot be found, which happens without a complete unwind table. Programs built with Go 1.3, 1.6, 1.8 and 1.9 and many EFI programs were like that. A few large files are not checked because their functions overlap too much, such as the compilers of GCC 16 and some programs written in OCaml. A file that was made to keep the program busy is not checked either, after a minute at most in the cases that were tried. A package can hold many of those.

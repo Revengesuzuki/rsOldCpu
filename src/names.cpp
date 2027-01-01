@@ -31,8 +31,14 @@ bool Analysis::featImport(const string &s0) {
         for (const char *k : {"avx", "sse", "x86", "f16c", "popcnt", "flag", "feature", "caps", "isa_"})
             if (s.find(k) != string::npos)
                 return true;
-    return s0 == "IsProcessorFeaturePresent" || s0 == "GetEnabledXStateFeatures" ||
-           s0 == "GetXStateFeaturesMask";
+    return asksWindows(s0) || s0 == "GetEnabledXStateFeatures" || s0 == "GetXStateFeaturesMask" ||
+           s0 == "RtlGetEnabledExtendedFeatures";
+}
+
+// Programs, drivers and what both are built on have a name of their own for the same function
+bool Analysis::asksWindows(const string &s) {
+    return s == "IsProcessorFeaturePresent" || s == "ExIsProcessorFeaturePresent" ||
+           s == "RtlIsProcessorFeaturePresent";
 }
 
 // the export's own name says which CPU it is for, so its caller has to check

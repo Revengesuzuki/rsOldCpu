@@ -43,7 +43,8 @@ struct Ins {
     u8 w = 0;                                                            // operand width
     bool mr : 1 = false, mw : 1 = false, wf : 1 = false, rf : 1 = false; // reads and writes memory, flags
     bool glob : 1 = false, imm : 1 = false;
-    bool table : 1 = false; // REF is a table it reads with an index
+    bool table : 1 = false;   // REF is a table it reads with an index
+    bool dropped : 1 = false; // ISA does not count, but the instruction may still run
 };
 static_assert(sizeof(Ins) <= 48);
 
@@ -204,6 +205,7 @@ struct Analysis {
 
     // names.cpp
     static bool featImport(const string &name);
+    static bool asksWindows(const string &name);
     static bool namesCpu(const string &name);
     static bool startExport(const string &name);
 

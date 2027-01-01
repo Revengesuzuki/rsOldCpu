@@ -41,7 +41,6 @@ void Answers::cpuid(u32 leaf, u32 part, u32 (&r)[4]) const {
     switch (leaf) {
     case 1:
         a = model(maker, has);
-        // bits 26 and 27: XSAVE, which came with Penryn, but only AVX needs it
         c &= kept(has, 0x812685fc | 1u << 24,
                   {{SSE3, 1u << 0},
                    {PCLMUL, 1u << 1},
@@ -53,9 +52,10 @@ void Answers::cpuid(u32 leaf, u32 part, u32 (&r)[4]) const {
                    {MOVBE, 1u << 22},
                    {POPCNT, 1u << 23},
                    {AES, 1u << 25},
-                   {AVX, 7u << 26},
+                   {AVX, 1u << 28},
                    {F16C, 1u << 29},
-                   {RDRAND, 1u << 30}});
+                   {RDRAND, 1u << 30}}) |
+             (saves() ? 3u << 26 : 0);
         break;
     case 7:
         if (part == 0) {
@@ -86,7 +86,7 @@ void Answers::cpuid(u32 leaf, u32 part, u32 (&r)[4]) const {
             d = 0;
             b = c = !avx ? 576 : !wide ? 832 : 2688; // bytes
         } else if (part == 1) {
-            a &= wide || any(has, {ADX}) ? 7 : avx ? 1 : 0;
+            a &= any(has, {AVX512, ADX, SHA}) ? 7 : avx ? 1 : 0;
             b = c = d = 0;
         } else if (part > 63 || !(state(~u64(0)) >> part & 1))
             a = b = c = d = 0;
@@ -110,6 +110,10 @@ void Answers::cpuid(u32 leaf, u32 part, u32 (&r)[4]) const {
     }
 }
 
+bool Answers::saves() const {
+    return any(has, {AVX, SHA});
+}
+
 u64 Answers::state(u64 real) const {
     return real & (any(has, {AVX512}) ? 0xe7 : any(has, {AVX}) ? 7 : 3);
 }
@@ -120,7 +124,8 @@ int Answers::feature(u32 number) const {
         return any(has, {SSE3});
     case 14:
         return any(has, {CX16});
-    case 17: // XSAVE
+    case 17:
+        return saves();
     case 39:
         return any(has, {AVX});
     case 28:
@@ -139,19 +144,16 @@ int Answers::feature(u32 number) const {
     return -1;
 }
 
-// Of the instruction at RVA, or 0
-static u8 lengthOf(const Image &image, u32 rva) {
+static bool decode(const Image &image, u32 rva, ZydisDecodedInstruction &i) {
     static const ZydisDecoder decoder = [] {
         ZydisDecoder d;
         ZydisDecoderInit(&d, ZYDIS_MACHINE_MODE_LONG_64, ZYDIS_STACK_WIDTH_64);
         return d;
     }();
-    ZydisDecodedInstruction i;
     for (u32 n = 15; n; n--) // fewer at the end of a section
         if (const u8 *p = image.at(rva, n))
-            return ZYAN_SUCCESS(ZydisDecoderDecodeInstruction(&decoder, nullptr, p, n, &i)) ? i.length
-                                                                                            : u8(0);
-    return 0;
+            return ZYAN_SUCCESS(ZydisDecoderDecodeInstruction(&decoder, nullptr, p, n, &i));
+    return false;
 }
 
 Module::Module(const Place &place, const string &n, IsaSet has, const std::filesystem::path &folder)
@@ -195,8 +197,8 @@ Module::Module(const Place &place, const string &n, IsaSet has, const std::files
         auto [line, fresh] = lines.try_emplace(from);
         for (u32 k = from; fresh && k < to && budget; budget--) {
             line->second.push_back(k);
-            const u8 n = lengthOf(a.image, k);
-            k += n ? n : 1;
+            ZydisDecodedInstruction i;
+            k += decode(a.image, k, i) ? i.length : 1;
         }
         return std::binary_search(line->second.begin(), line->second.end(), rva);
     };
@@ -222,12 +224,16 @@ Module::Module(const Place &place, const string &n, IsaSet has, const std::files
             for (auto &x : f.blocks[k].code) {
                 for (u32 j = x.rva; j < x.rva + x.len && j < read.size(); j++)
                     read[j] = true;
-                Stop stop{Stop::Newer, x.isa, x.len};
-                if (x.op == Op::Cpuid || x.mn == ZYDIS_MNEMONIC_XGETBV)
+                // What check does not count can still run: pow() of the Microsoft runtime, and code that
+                // something else was read over
+                ZydisDecodedInstruction again;
+                const Isa isa = x.dropped && decode(a.image, x.rva, again) ? isaOf(again) : x.isa;
+                Stop stop{Stop::Newer, isa, x.len};
+                if (x.op == Op::Cpuid)
                     stop = {x.mn == ZYDIS_MNEMONIC_XGETBV ? Stop::State : Stop::Cpuid, NONE, x.len};
-                else if (!x.isa || has >> x.isa & 1)
+                else if (!isa || has >> isa & 1)
                     continue;
-                if (sure[k] || inLine(f, x.rva))
+                if ((sure[k] && !x.dropped) || inLine(f, x.rva))
                     stops[x.rva] = stop;
                 else
                     unsure++;

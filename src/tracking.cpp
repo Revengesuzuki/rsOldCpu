@@ -205,9 +205,18 @@ int Analysis::decided(Blk &b) {
         if (k && written.count(u32(from->disp - k)))
             break; // another variable starts here
     }
-    int32_t v = 0;
-    if (!image.rd(u32(from->disp), v))
-        v = 0;
+    int32_t word = 0;
+    if (!image.rd(u32(from->disp), word))
+        word = 0;
+    i64 v = word;
+    if (!x86()) { // as much as the instruction reads, what follows is something else
+        if (i64 all = 0; from->w == 64 && image.rd(u32(from->disp), all))
+            v = all;
+        if (from->w == 8)
+            v = i8(v), civ = i8(civ);
+        if (from->w == 16)
+            v = i16(v), civ = i16(civ);
+    }
     if (relocs.count(u32(from->disp)))
         return -1;
     if (x86() && (from->w == 8 || from->mn == ZYDIS_MNEMONIC_MOVZX))
@@ -222,20 +231,20 @@ int Analysis::decided(Blk &b) {
             return -1;
         return !(v & civ) == (l.mn == ZYDIS_MNEMONIC_JZ);
     }
-    int32_t i = civ;
+    const i64 i = x86() ? int32_t(civ) : civ;
     bool t;
     switch (l.mn) {
     case ZYDIS_MNEMONIC_JB:
-        t = (u32)v < (u32)i;
+        t = (u64)v < (u64)i;
         break;
     case ZYDIS_MNEMONIC_JNB:
-        t = (u32)v >= (u32)i;
+        t = (u64)v >= (u64)i;
         break;
     case ZYDIS_MNEMONIC_JBE:
-        t = (u32)v <= (u32)i;
+        t = (u64)v <= (u64)i;
         break;
     case ZYDIS_MNEMONIC_JNBE:
-        t = (u32)v > (u32)i;
+        t = (u64)v > (u64)i;
         break;
     case ZYDIS_MNEMONIC_JZ:
         t = v == i;
@@ -646,12 +655,12 @@ void Walk::call(const Ins &x, bool ha, Val a) {
     }
     if (to.exported)
         o |= 1;
-    if (feature && nm == "IsProcessorFeaturePresent" && A.constantInCx(b, &x - b.code.data()) == 23)
+    if (feature && A.asksWindows(nm) && A.constantInCx(b, &x - b.code.data()) == 23)
         feature = false;
     if (feature) {
         o = 1;
         A.spend(50);
-        if (nm[0] != 'I' && nm[0] != 'G')
+        if (nm[0] != 'I' && nm[0] != 'G' && !A.asksWindows(nm) && nm != "RtlGetEnabledExtendedFeatures")
             for (int i = 0; i < 4; i++)
                 if (Val v = argument(i).first; v.k == 1 || v.k == 2)
                     for (int z = 0; z < 64; z += 4)

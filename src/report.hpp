@@ -50,6 +50,8 @@ struct FileReport {
 
 const char *resultName(Result r);
 string printable(string name);
+// "1 file", "2 files"
+string counted(size_t n, const char *what);
 string disassemble(const Image &image, u32 rva);
 // The part of a file that belongs to the program, and the SIZE of all of it
 bool readFile(std::istream &in, vector<u8> &out, u64 &size);

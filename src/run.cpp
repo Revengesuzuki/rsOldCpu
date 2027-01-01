@@ -214,7 +214,10 @@ void Watch::load(Watched &p, HANDLE file, u64 base) {
             missed += !same || !set(p, at, {0, true, nullptr, x.rva, {}, x.tells, back});
         }
     const bool own = key.rfind(windows + L"\\", 0) == 0;
-    if (missed && (same || own))
+    // a program that is being ended cannot be written to any more
+    DWORD left = 0;
+    const bool runs = !GetExitCodeProcess(p.handle, &left) || left == STILL_ACTIVE;
+    if (missed && runs && (same || own))
         tell("note: " + printable(l.name) + " cannot be watched and gives the answers of this computer\n");
     if (same || own)
         return;
@@ -234,12 +237,12 @@ void Watch::load(Watched &p, HANDLE file, u64 base) {
         if (!m->why.empty())
             tell("note: " + printable(l.name) + " was not read, " + m->why + "\n");
         if (m->unsure)
-            tell("note: " + std::to_string(m->unsure) + " places in " + printable(l.name) +
-                 " can be read in two ways and are not watched\n");
+            tell("note: " + counted(m->unsure, "place") + " in " + printable(l.name) +
+                 " can be read in two ways and cannot be watched\n");
         if (!m->unread.empty())
             tell("note: " + printable(l.name) + " may ask about the processor in " +
-                 std::to_string(m->unread.size()) +
-                 " places that were not read, and there it gets the answers of this computer\n");
+                 counted(m->unread.size(), "place") +
+                 " that could not be read, and there it gets the answers of this computer\n");
     }
     l.module = m;
     // the same bytes as in the file, or else it is something else
@@ -254,14 +257,14 @@ void Watch::load(Watched &p, HANDLE file, u64 base) {
             !set(p, base + rva, {0, true, m.get(), rva, stop}))
             missed++;
     }
-    if (missed)
-        tell("note: " + std::to_string(missed) + " places in " + printable(l.name) + " cannot be watched\n");
+    if (missed && GetExitCodeProcess(p.handle, &left) && left == STILL_ACTIVE)
+        tell("note: " + counted(missed, "place") + " in " + printable(l.name) + " cannot be watched\n");
 }
 
 void Watch::report(Watched &p, const Break &b, const CONTEXT &c) {
     const Module &m = *b.module;
-    string s =
-        string(isaName(b.stop.isa)) + "  function " + m.function(b.rva) + " in " + printable(m.name) + "\n";
+    string s = string(b.stop.isa ? isaName(b.stop.isa) : "XSAVE") + "  function " + m.function(b.rva) +
+               " in " + printable(m.name) + "\n";
     char at[20];
     snprintf(at, sizeof at, "%x", b.rva);
     s += string("    at ") + at + ": " + disassemble(m.image, b.rva) + "\n";
@@ -323,6 +326,14 @@ bool Watch::hit(Watched &p, HANDLE thread, u64 at, bool &stop) {
         c.Rax = r[0], c.Rbx = r[1], c.Rcx = r[2], c.Rdx = r[3];
         c.Rip += b.stop.length;
     } else if (b.stop.kind == Stop::State) {
+        // CPUID has said that there is no XSAVE, and then XGETBV ends a program that does not ask first
+        if (const std::pair place(b.module, b.module->owner(b.rva)); !answers.saves() && !seen.count(place)) {
+            report(p, b, c);
+            stop = !run.all;
+            if (stop)
+                return SetThreadContext(thread, &c), true;
+            seen.insert(place);
+        }
         const u64 v = answers.state(savedState());
         c.Rax = u32(v), c.Rdx = v >> 32;
         c.Rip += b.stop.length;
@@ -416,8 +427,7 @@ int Watch::loop(DWORD first) {
             processes.erase(e.dwProcessId);
             if (e.dwProcessId == first && !stop && !processes.empty())
                 tell("note: the program has ended. Still running, and waited for: " +
-                     std::to_string(processes.size()) + (processes.size() == 1 ? " program" : " programs") +
-                     " that it started\n");
+                     counted(processes.size(), "program") + " that it started\n");
             break;
         }
         if (stop)
@@ -436,8 +446,11 @@ int Watch::loop(DWORD first) {
     if (stop)
         tell("\nThe program would end here on " + cpu + ". It was stopped.\n");
     else if (!seen.empty())
-        tell("\nReached code that " + cpu + " lacks in " + std::to_string(seen.size()) +
-             (seen.size() == 1 ? " function.\n" : " functions.\n"));
+        tell("\nReached code that " + cpu + " lacks in " + counted(seen.size(), "function") + ".\n");
+    else if (code == 0xc000001d) // STATUS_ILLEGAL_INSTRUCTION
+        tell("\nThe program ended with an illegal instruction, exit code c000001d, in code that is not "
+             "watched "
+             "or that this computer lacks as well.\n");
     else {
         char text[20];
         snprintf(text, sizeof text, code > 0xffff ? "%x" : "%u", (unsigned)code);
@@ -453,7 +466,12 @@ int runAs(const Run &run, const std::function<void(const string &)> &tell,
     std::wstring line;
     for (auto &a : run.command)
         line += (line.empty() ? L"" : L" ") + quoted(wide(a));
-    const std::wstring program = fs::path(wide(run.command[0])).make_preferred().wstring();
+    std::wstring program = fs::path(wide(run.command[0])).make_preferred().wstring();
+    // Windows starts a program behind a long path only when it is written in this way
+    std::error_code e;
+    if (const std::wstring full = fs::absolute(program, e).lexically_normal().wstring();
+        !e && full.size() >= MAX_PATH && full.rfind(L"\\\\?\\", 0))
+        program = full.rfind(L"\\\\", 0) ? L"\\\\?\\" + full : L"\\\\?\\UNC" + full.substr(1);
     DWORD type = 0;
     if (!GetBinaryTypeW(program.c_str(), &type))
         return wrong("'" + run.command[0] + "' is no program that can be run");
