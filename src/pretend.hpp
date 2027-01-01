@@ -15,6 +15,9 @@ struct Answers {
     void cpuid(u32 leaf, u32 part, u32 (&r)[4]) const;
     // the register that says which parts of the state Windows saves, as XGETBV reads it
     u64 state(u64 real) const;
+    // has XSAVE, which no name in isa.hpp stands for. It came with AVX, and the small processors with SHA
+    // have it without AVX. Some of the Penryn models do as well, but not the oldest.
+    bool saves() const;
     // IsProcessorFeaturePresent: 0 or 1, or -1 when the answer of this computer is right
     int feature(u32 number) const;
 };

@@ -285,8 +285,10 @@ void Analysis::noteRuntimePow() {
                 runtimePow = true;
                 f.isas = 0;
                 for (auto &b : f.blocks)
-                    for (auto &x : b.code)
+                    for (auto &x : b.code) {
+                        x.dropped = x.isa != NONE;
                         x.isa = NONE;
+                    }
             }
         }
 }
@@ -631,7 +633,7 @@ bool Analysis::ownCpuCheck() {
     if (asksOther)
         return true;
     for (auto &x : imports_)
-        if (featImport(x.second) && x.second[0] != 'I')
+        if (featImport(x.second) && x.second[0] != 'I' && !asksWindows(x.second))
             return true;
     for (auto &f : functions)
         for (auto &b : f.blocks)
@@ -641,10 +643,11 @@ bool Analysis::ownCpuCheck() {
                                              : (x.op == Op::CallIndirect && x.glob && imports_.count(x.disp)
                                                     ? imports_[x.disp]
                                                     : "");
-                if (nm != "IsProcessorFeaturePresent" && nm != "GetEnabledXStateFeatures")
+                const bool asks = asksWindows(nm);
+                if (!asks && nm != "GetEnabledXStateFeatures" && nm != "RtlGetEnabledExtendedFeatures")
                     continue;
                 const i64 w = constantInCx(b, k);
-                if (nm[0] == 'G' || (w != 23 && w != 10 && w != -1 && w >= 6 && w != 12))
+                if (!asks || (w != 23 && w != 10 && w != -1 && w >= 6 && w != 12))
                     return true;
             }
     return false;

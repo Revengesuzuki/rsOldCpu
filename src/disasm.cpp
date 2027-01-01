@@ -782,8 +782,10 @@ void Analysis::dropJunk() {
         f.isas = 0;
         for (auto &b : f.blocks)
             for (auto &x : b.code) {
-                if (bad.count(x.rva))
+                if (bad.count(x.rva)) {
+                    x.dropped = x.isa != NONE;
                     x.isa = NONE;
+                }
                 if (x.isa)
                     f.isas |= 1u << x.isa;
             }

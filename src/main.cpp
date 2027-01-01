@@ -405,7 +405,7 @@ static void print(FileReport &r, const FileReport *old, bool all) {
     if (r.findings.empty())
         puts(r.verdict == Verdict::Nothing ? "  nothing newer found" : "  undecided");
     else if (!all && (behind || unused))
-        out("  %zu functions behind a check, %zu without a caller\n", behind, unused);
+        out("  %s behind a check, %zu without a caller\n", counted(behind, "function").c_str(), unused);
     if (!r.parts.empty()) {
         out("  comes from:\n");
         for (size_t k = 0; k < r.parts.size() && (all || k < 10); k++) {
@@ -424,12 +424,12 @@ static void print(FileReport &r, const FileReport *old, bool all) {
     if (r.named && (r.noCheck || r.undecided))
         out("  note: the name says which processor this file is for, so its loader has to check\n");
     if (r.listed)
-        out("  decoded %.1f%% of the listed code, %zu functions", r.decoded, r.functions);
+        out("  decoded %.1f%% of the listed code, %s", r.decoded, counted(r.functions, "function").c_str());
     else {
         out("  %s", r.x86 ? "32-bit file, " : r.table ? "" : "no unwind table, ");
         if (r.decoded >= 0)
             out("decoded %.1f%% of the code sections, ", r.decoded);
-        out("%zu functions", r.functions);
+        out("%s", counted(r.functions, "function").c_str());
         if (r.x86)
             out(", about 1 in 7 alarms in such files is wrong");
     }
@@ -605,11 +605,11 @@ static int run(vector<string> args) {
                 problems++;
         }
     }
-    out("\nOldest processor: %s. %zu files: %d with code that has no check, %d undecided, %d with checks "
+    out("\nOldest processor: %s. %s: %d with code that has no check, %d undecided, %d with checks "
         "only, "
         "%d with nothing newer",
-        c->name, now.all.size(), problems, count[Verdict::Undecided], count[Verdict::Checked],
-        count[Verdict::Nothing]);
+        c->name, counted(now.all.size(), "file").c_str(), problems, count[Verdict::Undecided],
+        count[Verdict::Checked], count[Verdict::Nothing]);
     if (count[Verdict::NoCaller])
         out(", %d where nothing calls the newer code", count[Verdict::NoCaller]);
     if (named)

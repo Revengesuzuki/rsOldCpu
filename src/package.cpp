@@ -390,6 +390,10 @@ void Package::zip() {
         e--;
     if (number<u32>(&tail[e]) != 0x06054b50)
         return;
+    if (const u16 part = number<u16>(&tail[e + 4]); part && part != 0xffff) {
+        fault = "the last part of a package in several files, join them first";
+        return;
+    }
     const u64 endAt = bytes.size() - back + e;
     u64 count = number<u16>(&tail[e + 10]), size = number<u32>(&tail[e + 12]),
         at = number<u32>(&tail[e + 16]);

@@ -57,6 +57,10 @@ string printable(string s) {
     return s;
 }
 
+string counted(size_t n, const char *what) {
+    return std::to_string(n) + " " + what + (n == 1 ? "" : "s");
+}
+
 bool readFile(std::istream &in, vector<u8> &out, u64 &size) {
     if (!in.seekg(0, std::ios::end) || in.tellg() < 0)
         return false;
