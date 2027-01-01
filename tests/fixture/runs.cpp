@@ -187,6 +187,10 @@ int main(int c, char **v) {
             ExitProcess(7);
         TerminateProcess(GetCurrentProcess(), 7);
     }
+    if (what == "xgetbv") // without a look at CPUID, which says that there is no such instruction
+        printf("state %x\n", savedState() & 7);
+    if (what == "illegal")
+        RaiseException(0xc000001d, EXCEPTION_NONCONTINUABLE, 0, nullptr);
     if (what == "wait") {
         puts("waiting");
         fflush(stdout);
